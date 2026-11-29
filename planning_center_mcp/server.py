@@ -9,6 +9,7 @@ from pymongo import MongoClient, ASCENDING, TEXT
 from pypco import PCO
 
 from planning_center_mcp.agent import register_agent_tool
+from planning_center_mcp.auth import SharedTokenVerifier
 from planning_center_mcp.reports import register_report_tools
 from planning_center_mcp.services import register_tools
 from planning_center_mcp.sync import SyncManager
@@ -21,7 +22,11 @@ pco_secret = os.getenv("PCO_SECRET_KEY")
 if not pco_app_id or not pco_secret:
     sys.exit("ERROR: PCO_APPLICATION_ID and PCO_SECRET_KEY must be set in .env")
 
-mcp = FastMCP("Planning Center")
+MCP_AUTH_TOKEN = os.getenv("MCP_AUTH_TOKEN", "")
+if len(MCP_AUTH_TOKEN) < 32:
+    sys.exit("ERROR: MCP_AUTH_TOKEN must be set in .env (32+ chars, e.g. `openssl rand -hex 32`)")
+
+mcp = FastMCP("Planning Center", auth=SharedTokenVerifier(MCP_AUTH_TOKEN))
 
 pco = PCO(application_id=pco_app_id, secret=pco_secret)
 

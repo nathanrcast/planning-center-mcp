@@ -189,7 +189,7 @@ cp .env.example .env
 docker compose up -d
 ```
 
-The MCP endpoint will be available at `http://localhost:8080/mcp`.
+The MCP endpoint will be available at `http://localhost:8080/mcp`. Every request needs `Authorization: Bearer <MCP_AUTH_TOKEN>`; the server refuses to start without a 32+ char token.
 
 ### 4. Run Locally (alternative)
 
@@ -213,7 +213,10 @@ Add to your `claude_desktop_config.json`:
   "mcpServers": {
     "planning-center": {
       "type": "http",
-      "url": "http://localhost:8080/mcp"
+      "url": "http://localhost:8080/mcp",
+      "headers": {
+        "Authorization": "Bearer <MCP_AUTH_TOKEN>"
+      }
     }
   }
 }
@@ -228,7 +231,10 @@ Add to your project's `.mcp.json`:
   "mcpServers": {
     "planning-center": {
       "type": "http",
-      "url": "http://localhost:8080/mcp"
+      "url": "http://localhost:8080/mcp",
+      "headers": {
+        "Authorization": "Bearer <MCP_AUTH_TOKEN>"
+      }
     }
   }
 }

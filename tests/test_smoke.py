@@ -11,6 +11,7 @@ def mcp_app():
         "PCO_APPLICATION_ID": "test_id",
         "PCO_SECRET_KEY": "test_secret",
         "MONGO_URI": "mongodb://localhost:27017/test_db",
+        "MCP_AUTH_TOKEN": "t" * 32,
     }):
         with patch("planning_center_mcp.server.PCO") as mock_pco, \
              patch("planning_center_mcp.server.MongoClient") as mock_mongo:
@@ -82,3 +83,14 @@ class TestSmoke:
         }
         missing = expected - tool_names
         assert not missing, f"Missing tools: {missing}"
+
+
+def test_shared_token_verifier():
+    from planning_center_mcp.auth import SharedTokenVerifier
+    v = SharedTokenVerifier("s" * 32)
+    assert asyncio.run(v.verify_token("s" * 32)) is not None
+    assert asyncio.run(v.verify_token("wrong")) is None
+
+
+def test_server_requires_auth(mcp_app):
+    assert mcp_app.auth is not None
