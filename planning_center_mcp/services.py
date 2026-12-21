@@ -31,11 +31,29 @@ def slim_response(data):
     return data
 
 
+class InvalidIdError(ValueError):
+    pass
+
+
+def _require_id(name, value):
+    """Return value as a digit-only id string, or raise InvalidIdError."""
+    text = str(value) if isinstance(value, int) and not isinstance(value, bool) else value
+    if not isinstance(text, str) or not text.isascii() or not text.isdigit():
+        raise InvalidIdError(f"Invalid {name}: must be a numeric ID.")
+    return text
+
+
+def _require_ids(name, values):
+    return [_require_id(name, v) for v in values]
+
+
 def _pco_error_handler(func):
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
         try:
             return func(*args, **kwargs)
+        except InvalidIdError as e:
+            return {"error": str(e)}
         except Exception as e:
             name = func.__name__
             log.exception("PCO API error in %s", name)
@@ -66,6 +84,7 @@ def register_tools(mcp: object, pco: PCO):
     @_pco_error_handler
     def get_plans(service_type_id: str, page: int = 1, per_page: int = 25) -> dict:
         """Get plans for a service type (most recent first). Paginated."""
+        service_type_id = _require_id("service_type_id", service_type_id)
         offset = (page - 1) * per_page
         response = pco.get(
             f"/services/v2/service_types/{service_type_id}/plans",
@@ -84,6 +103,7 @@ def register_tools(mcp: object, pco: PCO):
     @_pco_error_handler
     def get_plan_items(plan_id: str) -> list:
         """Get songs, headers, and media in a plan."""
+        plan_id = _require_id("plan_id", plan_id)
         response = pco.get(f"/services/v2/plans/{plan_id}/items", per_page=100)
         return slim_response(response["data"])
 
@@ -91,6 +111,7 @@ def register_tools(mcp: object, pco: PCO):
     @_pco_error_handler
     def get_plan_team_members(plan_id: str) -> list:
         """Get volunteers assigned to a plan."""
+        plan_id = _require_id("plan_id", plan_id)
         response = pco.get(f"/services/v2/plans/{plan_id}/team_members")
         return slim_response(response["data"])
 
@@ -98,6 +119,7 @@ def register_tools(mcp: object, pco: PCO):
     @_pco_error_handler
     def get_plan_details(plan_id: str) -> dict:
         """Get a plan's items and team members in one call."""
+        plan_id = _require_id("plan_id", plan_id)
         items_resp = pco.get(f"/services/v2/plans/{plan_id}/items", per_page=100)
         team_resp = pco.get(f"/services/v2/plans/{plan_id}/team_members", per_page=100)
         return {
@@ -139,6 +161,13 @@ def register_tools(mcp: object, pco: PCO):
         For songs, pass song_id (and optionally arrangement_id/key_id) — title defaults
         to the song's title if omitted. Pass sequence (1-based) to position it; later
         items shift down. Omit sequence to append at the end of the plan."""
+        plan_id = _require_id("plan_id", plan_id)
+        if song_id is not None:
+            song_id = _require_id("song_id", song_id)
+        if arrangement_id is not None:
+            arrangement_id = _require_id("arrangement_id", arrangement_id)
+        if key_id is not None:
+            key_id = _require_id("key_id", key_id)
         if title is None and song_id is not None:
             # PCO links the song but leaves the item titled "New Item".
             song = pco.get(f"/services/v2/songs/{song_id}")
@@ -176,6 +205,14 @@ def register_tools(mcp: object, pco: PCO):
         description: str = None,
     ) -> dict:
         """Update a plan item's attributes. Only provided fields are changed."""
+        plan_id = _require_id("plan_id", plan_id)
+        item_id = _require_id("item_id", item_id)
+        if song_id is not None:
+            song_id = _require_id("song_id", song_id)
+        if arrangement_id is not None:
+            arrangement_id = _require_id("arrangement_id", arrangement_id)
+        if key_id is not None:
+            key_id = _require_id("key_id", key_id)
         attrs = {}
         if title is not None:
             attrs["title"] = title
@@ -201,6 +238,8 @@ def register_tools(mcp: object, pco: PCO):
     @_pco_error_handler
     def delete_plan_item(plan_id: str, item_id: str) -> str:
         """Remove an item (song, header, or media) from a plan."""
+        plan_id = _require_id("plan_id", plan_id)
+        item_id = _require_id("item_id", item_id)
         pco.delete(f"{_plan_items_url(plan_id)}/{item_id}")
         return f"Deleted item {item_id} from plan {plan_id}"
 
@@ -227,6 +266,7 @@ def register_tools(mcp: object, pco: PCO):
     def get_song(song_id: str = None, title: str = None) -> list | dict:
         """Get a song by ID or search by title. Provide one or the other."""
         if song_id:
+            song_id = _require_id("song_id", song_id)
             response = pco.get(f"/services/v2/songs/{song_id}")
             return slim_response(response["data"])
         if title:
@@ -238,6 +278,7 @@ def register_tools(mcp: object, pco: PCO):
     @_pco_error_handler
     def get_song_schedules(song_id: str) -> list:
         """Schedule history for a song — when and how often it was used."""
+        song_id = _require_id("song_id", song_id)
         response = pco.get(
             f"/services/v2/songs/{song_id}/song_schedules",
             order="-plan_sort_date",
@@ -248,7 +289,9 @@ def register_tools(mcp: object, pco: PCO):
     @_pco_error_handler
     def get_arrangements(song_id: str, arrangement_id: str = None) -> list | dict:
         """Get arrangements for a song. Pass arrangement_id for a specific one."""
+        song_id = _require_id("song_id", song_id)
         if arrangement_id:
+            arrangement_id = _require_id("arrangement_id", arrangement_id)
             response = pco.get(
                 f"/services/v2/songs/{song_id}/arrangements/{arrangement_id}"
             )
@@ -260,6 +303,8 @@ def register_tools(mcp: object, pco: PCO):
     @_pco_error_handler
     def get_keys_for_arrangement(song_id: str, arrangement_id: str) -> list:
         """Available keys for an arrangement."""
+        song_id = _require_id("song_id", song_id)
+        arrangement_id = _require_id("arrangement_id", arrangement_id)
         response = pco.get(
             f"/services/v2/songs/{song_id}/arrangements/{arrangement_id}/keys"
         )
@@ -280,6 +325,7 @@ def register_tools(mcp: object, pco: PCO):
     @_pco_error_handler
     def assign_tags_to_song(song_id: str, tag_names: list[str]) -> str:
         """Tag a song. Use get_song_tags to discover valid names."""
+        song_id = _require_id("song_id", song_id)
         tag_groups_response = pco.get(
             "/services/v2/tag_groups", include="tags", filter="song"
         )
@@ -304,6 +350,8 @@ def register_tools(mcp: object, pco: PCO):
     @_pco_error_handler
     def get_arrangement_attachments(song_id: str, arrangement_id: str) -> list:
         """File attachments (PDFs, charts, audio) for an arrangement."""
+        song_id = _require_id("song_id", song_id)
+        arrangement_id = _require_id("arrangement_id", arrangement_id)
         response = pco.get(
             f"/services/v2/songs/{song_id}/arrangements/{arrangement_id}/attachments"
         )
@@ -323,6 +371,7 @@ def register_tools(mcp: object, pco: PCO):
     @_pco_error_handler
     def get_team_positions(service_type_id: str) -> list:
         """Teams, positions, and their attachment type mappings for a service type."""
+        service_type_id = _require_id("service_type_id", service_type_id)
         teams = []
         for team_resp in pco.iterate(
             f"/services/v2/service_types/{service_type_id}/teams",
@@ -376,6 +425,8 @@ def register_tools(mcp: object, pco: PCO):
     @_pco_error_handler
     def create_attachment_type(name: str, group_id: str = None, group_name: str = None) -> dict:
         """Create a file type (e.g. Lead Sheet). Creates a new group if no group_id given."""
+        if group_id:
+            group_id = _require_id("group_id", group_id)
         if not group_id:
             grp = pco.post("/services/v2/attachment_type_groups", {
                 "data": {"type": "AttachmentTypeGroup",
@@ -409,6 +460,10 @@ def register_tools(mcp: object, pco: PCO):
         attachment_type_ids: list[str],
     ) -> dict:
         """Set which file types a position can see."""
+        service_type_id = _require_id("service_type_id", service_type_id)
+        team_id = _require_id("team_id", team_id)
+        position_id = _require_id("position_id", position_id)
+        attachment_type_ids = _require_ids("attachment_type_ids", attachment_type_ids)
         payload = {
             "data": {
                 "type": "TeamPosition",
@@ -437,6 +492,7 @@ def register_tools(mcp: object, pco: PCO):
     @_pco_error_handler
     def enable_attachment_types(service_type_id: str, enabled: bool = True) -> dict:
         """Toggle position-based file visibility on a service type."""
+        service_type_id = _require_id("service_type_id", service_type_id)
         payload = pco.template("ServiceType", {"attachment_types_enabled": enabled})
         response = pco.patch(
             f"/services/v2/service_types/{service_type_id}", payload
@@ -536,6 +592,7 @@ def register_tools(mcp: object, pco: PCO):
     @_pco_error_handler
     def get_person(person_id: str) -> dict:
         """Get full person details including emails, phone numbers, and addresses."""
+        person_id = _require_id("person_id", person_id)
         person_resp = pco.get(f"/people/v2/people/{person_id}")
         emails_resp = pco.get(f"/people/v2/people/{person_id}/emails")
         phones_resp = pco.get(f"/people/v2/people/{person_id}/phone_numbers")
@@ -559,6 +616,7 @@ def register_tools(mcp: object, pco: PCO):
         status: str = None,
     ) -> dict:
         """Update a person's attributes. Only provided fields are changed."""
+        person_id = _require_id("person_id", person_id)
         attrs = {}
         if first_name is not None:
             attrs["first_name"] = first_name
@@ -622,6 +680,7 @@ def register_tools(mcp: object, pco: PCO):
     @_pco_error_handler
     def get_person_field_data(person_id: str) -> list:
         """Get custom field data for a person (e.g. spiritual gifts, t-shirt size)."""
+        person_id = _require_id("person_id", person_id)
         response = pco.get(
             f"/people/v2/people/{person_id}/field_data",
             include="field_definition",

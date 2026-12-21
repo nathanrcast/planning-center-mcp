@@ -416,3 +416,77 @@ class TestGetPersonFieldData:
         assert len(result) == 1
         assert result[0]["value"] == "Yes"
         assert "field_name" not in result[0]
+
+
+BAD_IDS = ["abc", "12/34", "1?x=", "1#f", "", " 12", "١٢", "..", "1\n"]
+
+# tool name -> kwargs with valid ids; each id kwarg is swapped for a bad value.
+ID_TOOL_CASES = {
+    "get_plans": {"service_type_id": "1"},
+    "get_plan_items": {"plan_id": "1"},
+    "get_plan_team_members": {"plan_id": "1"},
+    "get_plan_details": {"plan_id": "1"},
+    "create_plan_item": {"plan_id": "1", "song_id": "2", "title": "t", "arrangement_id": "3", "key_id": "4"},
+    "update_plan_item": {"plan_id": "1", "item_id": "2", "title": "t", "song_id": "3", "arrangement_id": "4", "key_id": "5"},
+    "delete_plan_item": {"plan_id": "1", "item_id": "2"},
+    "get_song": {"song_id": "1"},
+    "get_song_schedules": {"song_id": "1"},
+    "get_arrangements": {"song_id": "1", "arrangement_id": "2"},
+    "get_keys_for_arrangement": {"song_id": "1", "arrangement_id": "2"},
+    "assign_tags_to_song": {"song_id": "1", "tag_names": ["x"]},
+    "get_arrangement_attachments": {"song_id": "1", "arrangement_id": "2"},
+    "get_team_positions": {"service_type_id": "1"},
+    "create_attachment_type": {"name": "n", "group_id": "1"},
+    "map_positions_to_attachment_types": {
+        "service_type_id": "1", "team_id": "2", "position_id": "3", "attachment_type_ids": ["4"],
+    },
+    "enable_attachment_types": {"service_type_id": "1"},
+    "get_person": {"person_id": "1"},
+    "update_person": {"person_id": "1", "first_name": "a"},
+    "get_person_field_data": {"person_id": "1"},
+}
+
+def _assert_no_http(pco):
+    for verb in ("get", "post", "patch", "delete", "iterate", "template"):
+        assert not getattr(pco, verb).called, verb
+
+
+def _id_params():
+    for tool, kwargs in ID_TOOL_CASES.items():
+        for key in kwargs:
+            if key.endswith("_id") or key.endswith("_ids"):
+                yield tool, key
+
+
+class TestIdValidation:
+    def test_covers_every_id_tool(self):
+        tools = _register_and_get_tools(MagicMock())
+        import inspect
+        for name, fn in tools.items():
+            id_params = [p for p in inspect.signature(fn).parameters if p.endswith("_id") or p.endswith("_ids")]
+            if id_params:
+                assert name in ID_TOOL_CASES, name
+                assert set(id_params) <= set(ID_TOOL_CASES[name]), name
+
+    def test_valid_ids_reach_pco(self):
+        pco = MagicMock()
+        pco.get.return_value = {"data": [], "meta": {}}
+        tools = _register_and_get_tools(pco)
+        tools["get_plan_items"](plan_id=12)
+        assert pco.get.call_args.args[0] == "/services/v2/plans/12/items"
+
+    def test_bad_ids_rejected_without_http(self):
+        for tool, key in _id_params():
+            for bad in BAD_IDS:
+                if bad == "" and tool in ("get_song", "get_arrangements", "create_attachment_type") and key in ("song_id", "arrangement_id", "group_id") and not (tool == "get_arrangements" and key == "song_id"):
+                    continue
+                pco = MagicMock()
+                tools = _register_and_get_tools(pco)
+                kwargs = dict(ID_TOOL_CASES[tool])
+                if key.endswith("_ids"):
+                    kwargs[key] = ["4", bad]
+                else:
+                    kwargs[key] = bad
+                result = tools[tool](**kwargs)
+                assert isinstance(result, dict) and "error" in result, (tool, key, bad)
+                _assert_no_http(pco)
