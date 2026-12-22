@@ -113,8 +113,14 @@ class TestPcoErrorHandler:
         def fail():
             raise ValueError("something broke")
         result = fail()
-        assert "error" in result
-        assert "something broke" in result["error"]
+        assert "fail failed" in result["error"]
+        assert "something broke" not in result["error"]
+
+    def test_generic_error_keeps_the_status(self):
+        @_pco_error_handler
+        def fail():
+            raise self._make_error(422)
+        assert "HTTP 422" in fail()["error"]
 
 
 def _register_and_get_tools(mock_pco):

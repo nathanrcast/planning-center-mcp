@@ -66,7 +66,8 @@ def _pco_error_handler(func):
                 return {"error": f"Resource not found. Check that the IDs passed to {name} are correct."}
             if status == 429:
                 return {"error": "Rate limited by Planning Center. Wait a moment and try again."}
-            return {"error": f"{name} failed: {e}"}
+            suffix = f" (HTTP {status})" if status else ""
+            return {"error": f"{name} failed{suffix}. Details are in the server log."}
     return wrapper
 
 

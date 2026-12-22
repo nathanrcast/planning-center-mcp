@@ -2,9 +2,12 @@ import asyncio
 import json
 from types import SimpleNamespace
 
+import httpx
+import pytest
 from fastmcp import FastMCP
 
-from planning_center_mcp.agent import MAX_TOOL_RESULT_CHARS, _call_tool
+from planning_center_mcp import agent
+from planning_center_mcp.agent import MAX_TOOL_RESULT_CHARS, _call_tool, ask
 
 
 def _server(result):
@@ -48,3 +51,37 @@ def test_installed_fastmcp_returns_plain_json():
         return [{"title": "Gratitude"}, {"title": "Joy"}]
 
     assert json.loads(_run(mcp, "songs")) == [{"title": "Gratitude"}, {"title": "Joy"}]
+
+
+def test_tool_failure_is_generic():
+    async def call_tool(name, arguments):
+        raise RuntimeError("internal detail")
+
+    out = _run(SimpleNamespace(call_tool=call_tool))
+    assert json.loads(out) == {"error": "Tool t failed."}
+
+
+def test_argument_errors_reach_the_model():
+    mcp = FastMCP("t")
+
+    @mcp.tool
+    def song(title: str) -> str:
+        return title
+
+    assert "title" in json.loads(_run(mcp, "song"))["error"]
+
+
+@pytest.mark.parametrize("error, expected", [
+    (httpx.ConnectError("no route to ollama.example"), "unavailable"),
+    (httpx.ReadError("reset by ollama.example"), "unavailable"),
+    (httpx.ReadTimeout("ollama.example"), "timed out"),
+])
+def test_ollama_outage_is_generic(monkeypatch, error, expected):
+    async def post(self, url, **kwargs):
+        raise error
+
+    monkeypatch.setattr(agent, "_tool_cache", [])
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    answer = asyncio.run(ask("q", FastMCP("t"), ollama_url="http://ollama.example:1"))
+    assert expected in answer
+    assert "ollama.example" not in answer

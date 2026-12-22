@@ -4,6 +4,7 @@ import os
 from datetime import date
 
 import httpx
+from fastmcp.exceptions import ValidationError
 
 log = logging.getLogger(__name__)
 
@@ -107,9 +108,13 @@ async def _call_tool(mcp_server, tool_name, arguments):
     try:
         result = await mcp_server.call_tool(tool_name, arguments)
         output = _result_text(result)
+    except ValidationError as e:
+        # Only describes the model's own arguments, and it needs that to correct the call
+        log.warning("Tool %s rejected its arguments: %s", tool_name, e)
+        output = json.dumps({"error": f"Invalid arguments for {tool_name}: {e}"})
     except Exception as e:
         log.warning("Tool %s failed: %s", tool_name, e)
-        output = json.dumps({"error": f"Tool {tool_name} failed: {e}"})
+        output = json.dumps({"error": f"Tool {tool_name} failed."})
 
     if len(output) > MAX_TOOL_RESULT_CHARS:
         output = output[:MAX_TOOL_RESULT_CHARS] + "\n... (truncated)"
@@ -142,12 +147,12 @@ async def ask(question, mcp_server, ollama_url=None, model=None, max_iterations=
             try:
                 resp = await client.post(f"{ollama_url}/api/chat", json=payload)
                 resp.raise_for_status()
-            except httpx.ConnectError:
-                return f"Cannot reach the AI service at {ollama_url}. Is Ollama running?"
             except httpx.TimeoutException:
+                log.warning("Ollama at %s timed out", ollama_url)
                 return "The AI service timed out. The model may be busy — try again shortly."
-            except httpx.HTTPStatusError as e:
-                return f"AI service error: {e.response.status_code}"
+            except httpx.HTTPError as e:
+                log.warning("Ollama request to %s failed: %r", ollama_url, e)
+                return "The AI service is unavailable right now. Try again later."
 
             data = resp.json()
             assistant_msg = data["message"]
