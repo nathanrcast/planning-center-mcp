@@ -41,6 +41,13 @@ AGENT_TOOL_NAMES = {
     "person_song_preferences_report",
 }
 
+# Personal records: contact details, birthdates, medical notes. Callers opt in per question.
+DIRECTORY_TOOL_NAMES = {"search_people", "get_person"}
+
+NO_DIRECTORY_RULE = """\
+- You cannot look up personal records or contact details (phone, email, address, birthday). If asked, say that directory lookup is limited to administrators.
+"""
+
 SYSTEM_PROMPT = """\
 You are a church administration assistant with access to Planning Center Online data.
 You only answer questions related to Planning Center: songs, service plans, volunteer schedules, and team information.
@@ -121,15 +128,20 @@ async def _call_tool(mcp_server, tool_name, arguments):
     return output
 
 
-async def ask(question, mcp_server, ollama_url=None, model=None, max_iterations=None):
+async def ask(question, mcp_server, ollama_url=None, model=None, max_iterations=None,
+              include_directory=False):
     ollama_url = ollama_url or OLLAMA_URL
     model = model or AGENT_MODEL
     max_iterations = max_iterations or MAX_ITERATIONS
 
-    ollama_tools = await _build_ollama_tools(mcp_server)
+    allowed = AGENT_TOOL_NAMES if include_directory else AGENT_TOOL_NAMES - DIRECTORY_TOOL_NAMES
+    ollama_tools = [t for t in await _build_ollama_tools(mcp_server) if t["function"]["name"] in allowed]
+    system_prompt = SYSTEM_PROMPT.format(today=date.today().isoformat())
+    if not include_directory:
+        system_prompt += NO_DIRECTORY_RULE
 
     messages = [
-        {"role": "system", "content": SYSTEM_PROMPT.format(today=date.today().isoformat())},
+        {"role": "system", "content": system_prompt},
         {"role": "user", "content": question},
     ]
 
@@ -169,7 +181,7 @@ async def ask(question, mcp_server, ollama_url=None, model=None, max_iterations=
 
                 log.info("Agent [iter %d] calling %s(%s)", iteration + 1, tool_name, json.dumps(tool_args)[:200])
 
-                if tool_name not in AGENT_TOOL_NAMES:
+                if tool_name not in allowed:
                     result_text = json.dumps({"error": f"Unknown tool: {tool_name}"})
                 else:
                     result_text = await _call_tool(mcp_server, tool_name, tool_args)
@@ -185,4 +197,4 @@ def register_agent_tool(mcp_server):
         """Ask a natural language question about Planning Center data.
         Uses AI to interpret your question, call the appropriate tools,
         and return a human-readable answer."""
-        return await ask(question, mcp_server)
+        return await ask(question, mcp_server, include_directory=True)

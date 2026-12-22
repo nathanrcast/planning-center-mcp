@@ -16,6 +16,7 @@ MCP server + pip package for Planning Center Online (Services): PCO API tools, a
 
 - **Lyrics come from Mongo, never the PCO API** (it has no lyric search). Two sources per song, both stored by `sync_pco_data`: PCO arrangement lyrics, and ProPresenter 7 `.pro` attachments (protobuf with RTF slide text, parsed in `propresenter.py` — no published schema). **Bump `PARSER_VERSION` after changing extraction** and re-sync; the cache is keyed on attachment id + `updated_at` and never re-reads otherwise.
 - **`assign_tags_to_song` may replace a song's whole tag set** — read the current tags first (Mongo or `/services/v2/songs/{id}/tags`) and send them along with the new one.
+- **`agent.ask()` offers the People tools (`DIRECTORY_TOOL_NAMES`) only with `include_directory=True`** — the default is off so a consumer has to opt in per caller. A new agent tool that returns personal records belongs in that set. The `ask_question` MCP tool opts in: its clients can already call `search_people` directly.
 - Agent calls to Ollama use `/api/chat` with `think: false`; the model comes from `AGENT_MODEL` (the hardcoded fallback in `agent.py` is overridden in every deployment).
 
 ## Traps
