@@ -93,11 +93,20 @@ async def _build_ollama_tools(mcp_server):
     return ollama_tools
 
 
+def _result_text(result):
+    # Current fastmcp returns a ToolResult; older releases returned the content list itself
+    content = getattr(result, "content", result)
+    texts = [c.text for c in content if hasattr(c, "text")]
+    if texts:
+        return "\n".join(texts)
+    # An empty list result has no content blocks, only structured_content
+    return json.dumps(getattr(result, "structured_content", None), default=str)
+
+
 async def _call_tool(mcp_server, tool_name, arguments):
     try:
         result = await mcp_server.call_tool(tool_name, arguments)
-        texts = [c.text for c in result if hasattr(c, "text")]
-        output = "\n".join(texts) if texts else str(result)
+        output = _result_text(result)
     except Exception as e:
         log.warning("Tool %s failed: %s", tool_name, e)
         output = json.dumps({"error": f"Tool {tool_name} failed: {e}"})

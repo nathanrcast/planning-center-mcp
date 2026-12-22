@@ -7,9 +7,9 @@ MCP server + pip package for Planning Center Online (Services): PCO API tools, a
 - `pip install -e ".[dev]" && pytest -q` (tests in `tests/`, no network).
 - `docker compose up -d --build` — service `mcp` + `mongo`.
 
-## Consumers — changes ship only from `main`
+## Consumers — changes ship by commit pin
 
-- **Downstream consumers install this package from GitHub `main`, unpinned.** A change reaches one only after it is pushed to `main` *and* the consumer image is rebuilt with `docker compose build --no-cache` (a normal rebuild keeps the cached pip layer). Keep `queries`/`agent` signatures backward compatible or change the consumer in step.
+- **Downstream consumers install this package from GitHub, pinned to a commit.** A change reaches one only after it is pushed to `main` *and* the consumer bumps its pin and rebuilds. Keep `queries`/`agent` signatures backward compatible or change the consumer in step.
 - The container runs code from `/app`, not site-packages (the Dockerfile installs only `__init__.py`, then copies the source). Scripts run inside it need `cd /app && PYTHONPATH=/app python …` or they fail with `ModuleNotFoundError: planning_center_mcp.sync`.
 
 ## Invariants
