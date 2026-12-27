@@ -12,6 +12,10 @@ from planning_center_mcp.propresenter import PARSER_VERSION, lyrics_from_pro
 log = logging.getLogger(__name__)
 
 
+def _status(exc: Exception) -> int | None:
+    return getattr(exc, "status_code", None)
+
+
 class SyncManager:
     def __init__(self, db: Database, pco: PCO):
         self.db = db
@@ -122,15 +126,25 @@ class SyncManager:
                     seen.append(plan_id)
                     count += 1
                 if since is None and seen:
-                    self.db.plans.delete_many({"service_type_id": st_id, "_id": {"$nin": seen}})
+                    self._delete_gone(self.db.plans, {"service_type_id": st_id}, seen, "/services/v2/plans/")
             except Exception as e:
                 log.exception("Plan sync failed for service type %s", st_id)
                 errors.append(f"plans (service type {st_id}): {e}")
-        # Plans left behind by a service type that PCO no longer lists
-        type_ids = [st["_id"] for st in service_types]
-        if since is None and type_ids and not errors:
-            self.db.plans.delete_many({"service_type_id": {"$nin": type_ids}})
         return count
+
+    def _delete_gone(self, collection, scope: dict, seen: list, url: str) -> None:
+        """Delete cached records a listing did not return and PCO confirms are gone.
+
+        Offset paging skips a live record when an earlier one is removed mid-listing.
+        """
+        for doc in list(collection.find({**scope, "_id": {"$nin": seen}}, {"_id": 1})):
+            try:
+                self.pco.get(url + doc["_id"])
+            except Exception as e:
+                if _status(e) == 404:
+                    collection.delete_many({"_id": doc["_id"]})
+                else:
+                    log.warning("Keeping %s, could not confirm it is gone: %s", url + doc["_id"], e)
 
     def _fetch_plan_items(self, plan_id: str) -> list:
         items = []
@@ -208,7 +222,7 @@ class SyncManager:
                 errors.append(f"song {song_id}: {e}")
                 failed += 1
         if since is None and seen and not failed:
-            self.db.songs.delete_many({"_id": {"$nin": seen}})
+            self._delete_gone(self.db.songs, {}, seen, "/services/v2/songs/")
         return len(seen) - failed
 
     def _fetch_song_arrangements(self, song_id: str) -> list:

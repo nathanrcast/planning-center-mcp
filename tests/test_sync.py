@@ -1,9 +1,11 @@
 import threading
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
+from pypco.exceptions import PCORequestException
 
 from planning_center_mcp.sync import SyncManager
 
@@ -133,58 +135,121 @@ class TestServiceTypes:
         mgr.db.service_types.delete_many.assert_not_called()
 
 
+def _http_error(status):
+    return PCORequestException(status, f"HTTP {status}")
+
+
+class _Coll:
+    """The slice of a Mongo collection that sync uses."""
+
+    def __init__(self, *docs):
+        self.docs = {d["_id"]: dict(d) for d in docs}
+
+    def find(self, query=None, *args, **kwargs):
+        def matches(doc, key, cond):
+            if not isinstance(cond, dict):
+                return doc.get(key) == cond
+            if "$nin" in cond:
+                return doc.get(key) not in cond["$nin"]
+            return doc.get(key) != cond["$ne"]
+
+        return [dict(d) for d in self.docs.values()
+                if all(matches(d, k, v) for k, v in (query or {}).items())]
+
+    def find_one(self, query=None, *args, **kwargs):
+        return next(iter(self.find(query)), None)
+
+    def update_one(self, match, update, upsert=False):
+        if upsert or match["_id"] in self.docs:
+            self.docs.setdefault(match["_id"], {"_id": match["_id"]}).update(update["$set"])
+
+    def delete_many(self, query):
+        for doc in self.find(query):
+            del self.docs[doc["_id"]]
+
+
+class _Pco:
+    """Listings and single records keyed by URL suffix; an Exception value is raised."""
+
+    def __init__(self, listings, records=None):
+        self.listings, self.records = listings, records or {}
+        self.opened = 0
+
+    def _lookup(self, table, url):
+        matches = [key for key in table if url.endswith(key)]
+        value = table[max(matches, key=len)] if matches else None
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    def iterate(self, url, **kwargs):
+        return iter(self._lookup(self.listings, url) or [])
+
+    def get(self, url, **kwargs):
+        record = self._lookup(self.records, url)
+        if record is None:
+            raise _http_error(404)
+        return record
+
+    def post(self, url, *args):
+        self.opened += 1
+        return {"data": {"attributes": {"attachment_url": "http://files.example/x.pro"}}}
+
+
+def _memory_sync(pco, **collections):
+    names = ("service_types", "plans", "songs", "people", "sync_meta")
+    db = SimpleNamespace(**{n: _Coll(*collections.get(n, ())) for n in names})
+    return SyncManager(db, pco)
+
+
 class TestPruning:
     LISTINGS = {
-        "/service_types": _TYPES,
+        "/service_types": [_TYPES[0]],
         "/service_types/1/plans": [_rec("p1")],
-        "/service_types/2/plans": [_rec("p2")],
         "/services/v2/songs": [_rec("s1")],
     }
+    # Unlisted: "gone" answers 404, "skipped" is still there, "flaky" cannot be checked
+    RECORDS = {
+        "/plans/skipped": _rec("skipped"), "/songs/skipped": _rec("skipped"),
+        "/plans/flaky": _http_error(500), "/songs/flaky": _http_error(500),
+    }
 
-    def test_full_sync_deletes_unseen_plans_and_songs(self):
-        mgr = _manager(self.LISTINGS)
+    def _mgr(self, listings, **kwargs):
+        ids = ("gone", "skipped", "flaky")
+        return _memory_sync(
+            _Pco(listings, self.RECORDS),
+            plans=[{"_id": i, "service_type_id": "1"} for i in ids],
+            songs=[{"_id": i} for i in ids], **kwargs)
+
+    def test_only_records_pco_answers_404_for_are_deleted(self):
+        mgr = self._mgr(self.LISTINGS)
         mgr.sync_all(full=True)
-        assert [c.args[0] for c in mgr.db.plans.delete_many.call_args_list] == [
-            {"service_type_id": "1", "_id": {"$nin": ["p1"]}},
-            {"service_type_id": "2", "_id": {"$nin": ["p2"]}},
-            {"service_type_id": {"$nin": ["1", "2"]}},
-        ]
-        mgr.db.songs.delete_many.assert_called_once_with({"_id": {"$nin": ["s1"]}})
-        assert not mgr.db.stories.method_calls
+        assert set(mgr.db.plans.docs) == {"p1", "skipped", "flaky"}
+        assert set(mgr.db.songs.docs) == {"s1", "skipped", "flaky"}
 
     def test_incremental_sync_deletes_nothing(self):
-        mgr = _manager(self.LISTINGS, last_sync="2026-01-01")
+        mgr = self._mgr(self.LISTINGS, sync_meta=[{"_id": "last_sync", "timestamp": "2026-01-01"}])
         mgr.sync_all()
-        mgr.db.plans.delete_many.assert_not_called()
-        mgr.db.songs.delete_many.assert_not_called()
+        assert "gone" in mgr.db.plans.docs and "gone" in mgr.db.songs.docs
 
-    def test_nothing_deleted_for_an_errored_or_empty_collection(self):
-        mgr = _manager({**self.LISTINGS,
-                        "/service_types/1/plans": RuntimeError("boom"),
-                        "/service_types/2/plans": [],
-                        "/services/v2/songs": []})
+    @pytest.mark.parametrize("listing", [[], RuntimeError("boom")])
+    def test_nothing_deleted_for_an_errored_or_empty_collection(self, listing):
+        mgr = self._mgr({**self.LISTINGS, "/service_types/1/plans": listing, "/services/v2/songs": listing})
         mgr.sync_all(full=True)
-        mgr.db.plans.delete_many.assert_not_called()
-        mgr.db.songs.delete_many.assert_not_called()
+        assert "gone" in mgr.db.plans.docs and "gone" in mgr.db.songs.docs
 
 
 class TestPeople:
     def test_one_document_per_person_across_plans(self):
         member = lambda i: _rec(i, {"person": {"data": {"id": "77"}}}, name="Ann")
-        mgr = _manager({
+        mgr = _memory_sync(_Pco({
             "/service_types": [_TYPES[0]],
             "/service_types/1/plans": [_rec("p1"), _rec("p2")],
             "/plans/p1/team_members": [member("a1")],
             "/plans/p2/team_members": [member("a2")],
-        }, service_types=("1",))
-        stored = {}
-        mgr.db.plans.update_one.side_effect = lambda f, u, **k: stored.update({f["_id"]: u["$set"]})
-        mgr.db.plans.find.side_effect = lambda *a, **k: [
-            *stored.values(), {"team_members": [{"id": "old-assignment", "name": "Ann"}]},
-        ]
+        }), people=[{"_id": "old-assignment", "name": "Ann"}])
         assert mgr.sync_all(full=True)["people"] == 1
-        assert mgr.db.people.update_one.call_args.args[0] == {"_id": "77"}
-        mgr.db.people.delete_many.assert_called_once_with({"_id": {"$nin": ["77"]}})
+        assert list(mgr.db.people.docs) == ["77"]
 
     def test_people_are_kept_when_the_full_sync_had_errors(self):
         mgr = _manager({"/service_types": _TYPES, "/services/v2/songs": RuntimeError("boom")})
