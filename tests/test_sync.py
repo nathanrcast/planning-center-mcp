@@ -123,16 +123,25 @@ class TestServiceTypes:
         assert result["plans"] == 1
         assert result["errors"] == ["plans (service type 1): 404"]
 
-    def test_unlisted_types_are_removed(self):
-        mgr = _manager({"/service_types": _TYPES})
+    def test_unlisted_types_are_marked_inactive_and_keep_their_plans(self):
+        pco = _Pco({"/service_types": [_TYPES[0]], "/service_types/2/plans": [_rec("new")]})
+        mgr = _memory_sync(
+            pco, service_types=[{"_id": "1", "name": "Type 1"}, {"_id": "2", "name": "Type 2"}],
+            plans=[{"_id": "history", "service_type_id": "2"}])
+        for full in (False, True):
+            mgr.sync_all(full=full)
+        assert mgr.db.service_types.docs["2"]["inactive"] is True
+        assert set(mgr.db.plans.docs) == {"history"}
+        pco.listings["/service_types"] = _TYPES
         mgr.sync_all()
-        mgr.db.service_types.delete_many.assert_called_once_with({"_id": {"$nin": ["1", "2"]}})
+        assert mgr.db.service_types.docs["2"]["inactive"] is False
+        assert set(mgr.db.plans.docs) == {"history", "new"}
 
     @pytest.mark.parametrize("listing", [[], RuntimeError("boom")])
-    def test_types_are_kept_after_an_empty_or_failed_listing(self, listing):
-        mgr = _manager({"/service_types": listing})
+    def test_types_stay_active_after_an_empty_or_failed_listing(self, listing):
+        mgr = _memory_sync(_Pco({"/service_types": listing}), service_types=[{"_id": "1", "name": "Type 1"}])
         mgr.sync_all()
-        mgr.db.service_types.delete_many.assert_not_called()
+        assert not mgr.db.service_types.docs["1"].get("inactive")
 
 
 def _http_error(status):

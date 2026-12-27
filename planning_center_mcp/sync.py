@@ -70,13 +70,16 @@ class SyncManager:
                     "frequency": st["data"]["attributes"].get("frequency"),
                     "last_plan_from": st["data"]["attributes"].get("last_plan_from"),
                     "raw_attributes": st["data"]["attributes"],
+                    "inactive": False,
                 }},
                 upsert=True,
             )
             seen.append(st["data"]["id"])
-        # Only reached once the listing completed; an empty one is not trusted
+        # Marked, never deleted: a type can drop out of the listing (archived, lost access)
+        # and PCO may not give its plan history back. An empty listing is not trusted.
         if seen:
-            self.db.service_types.delete_many({"_id": {"$nin": seen}})
+            for gone in list(self.db.service_types.find({"_id": {"$nin": seen}}, {"_id": 1})):
+                self.db.service_types.update_one({"_id": gone["_id"]}, {"$set": {"inactive": True}})
         return len(seen)
 
     def _fetch_teams_for_service_type(self, st_id: str) -> dict:
@@ -87,8 +90,9 @@ class SyncManager:
 
     def _sync_plans(self, errors: list, since: str | None = None) -> int:
         count = 0
-        service_types = list(self.db.service_types.find())
-        for st in service_types:
+        for st in list(self.db.service_types.find()):
+            if st.get("inactive"):
+                continue
             st_id = st["_id"]
             seen = []
             failed = 0
