@@ -130,3 +130,38 @@ class TestServiceTypes:
         mgr = _manager({"/service_types": listing})
         mgr.sync_all()
         mgr.db.service_types.delete_many.assert_not_called()
+
+
+class TestPruning:
+    LISTINGS = {
+        "/service_types": _TYPES,
+        "/service_types/1/plans": [_rec("p1")],
+        "/service_types/2/plans": [_rec("p2")],
+        "/services/v2/songs": [_rec("s1")],
+    }
+
+    def test_full_sync_deletes_unseen_plans_and_songs(self):
+        mgr = _manager(self.LISTINGS)
+        mgr.sync_all(full=True)
+        assert [c.args[0] for c in mgr.db.plans.delete_many.call_args_list] == [
+            {"service_type_id": "1", "_id": {"$nin": ["p1"]}},
+            {"service_type_id": "2", "_id": {"$nin": ["p2"]}},
+            {"service_type_id": {"$nin": ["1", "2"]}},
+        ]
+        mgr.db.songs.delete_many.assert_called_once_with({"_id": {"$nin": ["s1"]}})
+        assert not mgr.db.stories.method_calls
+
+    def test_incremental_sync_deletes_nothing(self):
+        mgr = _manager(self.LISTINGS, last_sync="2026-01-01")
+        mgr.sync_all()
+        mgr.db.plans.delete_many.assert_not_called()
+        mgr.db.songs.delete_many.assert_not_called()
+
+    def test_nothing_deleted_for_an_errored_or_empty_collection(self):
+        mgr = _manager({**self.LISTINGS,
+                        "/service_types/1/plans": RuntimeError("boom"),
+                        "/service_types/2/plans": [],
+                        "/services/v2/songs": []})
+        mgr.sync_all(full=True)
+        mgr.db.plans.delete_many.assert_not_called()
+        mgr.db.songs.delete_many.assert_not_called()

@@ -83,8 +83,10 @@ class SyncManager:
 
     def _sync_plans(self, errors: list, since: str | None = None) -> int:
         count = 0
-        for st in list(self.db.service_types.find()):
+        service_types = list(self.db.service_types.find())
+        for st in service_types:
             st_id = st["_id"]
+            seen = []
             try:
                 teams_map = self._fetch_teams_for_service_type(st_id)
                 params = {}
@@ -117,10 +119,17 @@ class SyncManager:
                         }},
                         upsert=True,
                     )
+                    seen.append(plan_id)
                     count += 1
+                if since is None and seen:
+                    self.db.plans.delete_many({"service_type_id": st_id, "_id": {"$nin": seen}})
             except Exception as e:
                 log.exception("Plan sync failed for service type %s", st_id)
                 errors.append(f"plans (service type {st_id}): {e}")
+        # Plans left behind by a service type that PCO no longer lists
+        type_ids = [st["_id"] for st in service_types]
+        if since is None and type_ids and not errors:
+            self.db.plans.delete_many({"service_type_id": {"$nin": type_ids}})
         return count
 
     def _fetch_plan_items(self, plan_id: str) -> list:
@@ -157,7 +166,7 @@ class SyncManager:
         return members
 
     def _sync_songs(self, since: str | None = None) -> int:
-        count = 0
+        seen = []
         params = {}
         if since:
             params["filter"] = "updated_after"
@@ -189,8 +198,10 @@ class SyncManager:
                 }},
                 upsert=True,
             )
-            count += 1
-        return count
+            seen.append(song_id)
+        if since is None and seen:
+            self.db.songs.delete_many({"_id": {"$nin": seen}})
+        return len(seen)
 
     def _fetch_song_arrangements(self, song_id: str) -> list:
         arrangements = []
