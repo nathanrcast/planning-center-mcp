@@ -239,6 +239,18 @@ class TestPruning:
         assert "gone" in mgr.db.plans.docs and "gone" in mgr.db.songs.docs
 
 
+class TestPlanIsolation:
+    def test_one_bad_plan_does_not_block_later_ones_and_skips_the_prune(self):
+        mgr = _memory_sync(_Pco({
+            "/service_types": [_TYPES[0]],
+            "/service_types/1/plans": [_rec("bad"), _rec("p2")],
+            "/plans/bad/items": RuntimeError("500"),
+        }), plans=[{"_id": "gone", "service_type_id": "1"}])
+        result = mgr.sync_all(full=True)
+        assert result["errors"] == ["plan bad: 500"]
+        assert result["plans"] == 1 and set(mgr.db.plans.docs) == {"gone", "p2"}
+
+
 class TestPeople:
     def test_one_document_per_person_across_plans(self):
         member = lambda i: _rec(i, {"person": {"data": {"id": "77"}}}, name="Ann")

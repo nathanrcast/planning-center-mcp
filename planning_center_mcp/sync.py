@@ -91,6 +91,7 @@ class SyncManager:
         for st in service_types:
             st_id = st["_id"]
             seen = []
+            failed = 0
             try:
                 teams_map = self._fetch_teams_for_service_type(st_id)
                 params = {}
@@ -101,36 +102,43 @@ class SyncManager:
                     f"/services/v2/service_types/{st_id}/plans", **params
                 ):
                     plan_id = plan["data"]["id"]
-                    attrs = plan["data"]["attributes"]
-
-                    items = self._fetch_plan_items(plan_id)
-                    team_members = self._fetch_plan_team_members(plan_id, teams_map)
-
-                    self.db.plans.update_one(
-                        {"_id": plan_id},
-                        {"$set": {
-                            "service_type_id": st_id,
-                            "service_type_name": st["name"],
-                            "title": attrs.get("title"),
-                            "dates": attrs.get("dates"),
-                            "sort_date": attrs.get("sort_date"),
-                            "series_title": attrs.get("series_title"),
-                            "created_at": attrs.get("created_at"),
-                            "updated_at": attrs.get("updated_at"),
-                            "items": items,
-                            "team_members": team_members,
-                            "raw_attributes": attrs,
-                        }},
-                        upsert=True,
-                    )
                     seen.append(plan_id)
-                    count += 1
-                if since is None and seen:
+                    try:
+                        self._store_plan(st, plan["data"], teams_map)
+                        count += 1
+                    except Exception as e:
+                        log.exception("Sync failed for plan %s", plan_id)
+                        errors.append(f"plan {plan_id}: {e}")
+                        failed += 1
+                if since is None and seen and not failed:
                     self._delete_gone(self.db.plans, {"service_type_id": st_id}, seen, "/services/v2/plans/")
             except Exception as e:
                 log.exception("Plan sync failed for service type %s", st_id)
                 errors.append(f"plans (service type {st_id}): {e}")
         return count
+
+    def _store_plan(self, service_type: dict, plan: dict, teams_map: dict) -> None:
+        plan_id = plan["id"]
+        attrs = plan["attributes"]
+        items = self._fetch_plan_items(plan_id)
+        team_members = self._fetch_plan_team_members(plan_id, teams_map)
+        self.db.plans.update_one(
+            {"_id": plan_id},
+            {"$set": {
+                "service_type_id": service_type["_id"],
+                "service_type_name": service_type["name"],
+                "title": attrs.get("title"),
+                "dates": attrs.get("dates"),
+                "sort_date": attrs.get("sort_date"),
+                "series_title": attrs.get("series_title"),
+                "created_at": attrs.get("created_at"),
+                "updated_at": attrs.get("updated_at"),
+                "items": items,
+                "team_members": team_members,
+                "raw_attributes": attrs,
+            }},
+            upsert=True,
+        )
 
     def _delete_gone(self, collection, scope: dict, seen: list, url: str) -> None:
         """Delete cached records a listing did not return and PCO confirms are gone.
