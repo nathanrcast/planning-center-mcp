@@ -132,8 +132,9 @@ def _lists(node, name="records", depth=0):
 def _truncate(output: str, limit: int) -> str:
     """Shorten a tool result to about limit characters without cutting a record in half.
 
-    Whole records are dropped from the end of the outermost lists first, and the
-    lines on top say how many remain. Other fields, such as totals, are kept.
+    Whole records are dropped from the end of the outermost lists first; inside a
+    single record still too big, its lists shrink by the same share. The lines on
+    top say how many remain. Other fields, such as totals, are kept.
     """
     try:
         data = json.loads(output)
@@ -145,11 +146,21 @@ def _truncate(output: str, limit: int) -> str:
         candidates = [c for c in _lists(data) if len(c[2]) > 1]
         if not candidates:
             return _dump({"error": "The result is too large to show. Ask for something narrower."})
-        _, name, rows = min(candidates, key=lambda c: (c[0], -len(_dump(c[2]))))
-        cut.setdefault(id(rows), (name, len(rows), rows))
+        depth = min(c[0] for c in candidates)
+        level = sorted((c for c in candidates if c[0] == depth), key=lambda c: -len(_dump(c[2])))
+        if depth == 0:
+            level = level[:1]  # leave short summaries, such as key counts, whole
+        for _, name, rows in level:
+            cut.setdefault(id(rows), (name, len(rows), rows))
         excess = len(note) + len(text) - limit
-        while excess > 0 and len(rows) > 1:
-            excess -= len(_dump(rows.pop())) + 1
+        if len(level) == 1:
+            rows = level[0][2]
+            while excess > 0 and len(rows) > 1:
+                excess -= len(_dump(rows.pop())) + 1
+        else:
+            share = max(0, 1 - excess / sum(len(_dump(c[2])) for c in level))
+            for _, _, rows in level:
+                del rows[max(1, min(len(rows) - 1, int(len(rows) * share))):]
         text = _dump(data)
         note = "".join(f"showing {len(kept)} of {total} {field}\n" for field, total, kept in cut.values())
     return note + text

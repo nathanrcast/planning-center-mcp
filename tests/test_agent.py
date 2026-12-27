@@ -193,3 +193,10 @@ def test_outer_records_are_dropped_before_inner_ones():
 def test_a_single_oversized_record_is_cut_inside_its_list():
     notes, data = _truncated([{"date": "Day 1", "confirmed": _rows(200)}])
     assert notes == [f"showing {len(data[0]['confirmed'])} of 200 confirmed"]
+
+
+def test_inner_lists_of_one_record_shrink_by_the_same_share():
+    plan = {"confirmed": _rows(90), "pending": _rows(60), "declined": _rows(30)}
+    _, data = _truncated([plan, plan])
+    kept = [len(data[0][k]) / len(plan[k]) for k in ("confirmed", "pending", "declined")]
+    assert max(kept) - min(kept) < 0.05 and min(kept) > 0.2
