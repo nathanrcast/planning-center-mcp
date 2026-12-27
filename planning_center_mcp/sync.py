@@ -35,7 +35,7 @@ class SyncManager:
         errors = []
         for phase, fn in [
             ("service_types", self._sync_service_types),
-            ("plans", lambda: self._sync_plans(since=last_sync)),
+            ("plans", lambda: self._sync_plans(errors, since=last_sync)),
             ("songs", lambda: self._sync_songs(since=last_sync)),
             ("people", self._sync_people),
         ]:
@@ -57,7 +57,7 @@ class SyncManager:
         return stats
 
     def _sync_service_types(self) -> int:
-        count = 0
+        seen = []
         for st in self.pco.iterate("/services/v2/service_types"):
             self.db.service_types.update_one(
                 {"_id": st["data"]["id"]},
@@ -69,8 +69,11 @@ class SyncManager:
                 }},
                 upsert=True,
             )
-            count += 1
-        return count
+            seen.append(st["data"]["id"])
+        # Only reached once the listing completed; an empty one is not trusted
+        if seen:
+            self.db.service_types.delete_many({"_id": {"$nin": seen}})
+        return len(seen)
 
     def _fetch_teams_for_service_type(self, st_id: str) -> dict:
         teams = {}
@@ -78,42 +81,46 @@ class SyncManager:
             teams[team["data"]["id"]] = team["data"]["attributes"]["name"]
         return teams
 
-    def _sync_plans(self, since: str | None = None) -> int:
+    def _sync_plans(self, errors: list, since: str | None = None) -> int:
         count = 0
-        for st in self.db.service_types.find():
+        for st in list(self.db.service_types.find()):
             st_id = st["_id"]
-            teams_map = self._fetch_teams_for_service_type(st_id)
-            params = {}
-            if since:
-                params["filter"] = "updated_after"
-                params["updated_after"] = since
-            for plan in self.pco.iterate(
-                f"/services/v2/service_types/{st_id}/plans", **params
-            ):
-                plan_id = plan["data"]["id"]
-                attrs = plan["data"]["attributes"]
+            try:
+                teams_map = self._fetch_teams_for_service_type(st_id)
+                params = {}
+                if since:
+                    params["filter"] = "updated_after"
+                    params["updated_after"] = since
+                for plan in self.pco.iterate(
+                    f"/services/v2/service_types/{st_id}/plans", **params
+                ):
+                    plan_id = plan["data"]["id"]
+                    attrs = plan["data"]["attributes"]
 
-                items = self._fetch_plan_items(plan_id)
-                team_members = self._fetch_plan_team_members(plan_id, teams_map)
+                    items = self._fetch_plan_items(plan_id)
+                    team_members = self._fetch_plan_team_members(plan_id, teams_map)
 
-                self.db.plans.update_one(
-                    {"_id": plan_id},
-                    {"$set": {
-                        "service_type_id": st_id,
-                        "service_type_name": st["name"],
-                        "title": attrs.get("title"),
-                        "dates": attrs.get("dates"),
-                        "sort_date": attrs.get("sort_date"),
-                        "series_title": attrs.get("series_title"),
-                        "created_at": attrs.get("created_at"),
-                        "updated_at": attrs.get("updated_at"),
-                        "items": items,
-                        "team_members": team_members,
-                        "raw_attributes": attrs,
-                    }},
-                    upsert=True,
-                )
-                count += 1
+                    self.db.plans.update_one(
+                        {"_id": plan_id},
+                        {"$set": {
+                            "service_type_id": st_id,
+                            "service_type_name": st["name"],
+                            "title": attrs.get("title"),
+                            "dates": attrs.get("dates"),
+                            "sort_date": attrs.get("sort_date"),
+                            "series_title": attrs.get("series_title"),
+                            "created_at": attrs.get("created_at"),
+                            "updated_at": attrs.get("updated_at"),
+                            "items": items,
+                            "team_members": team_members,
+                            "raw_attributes": attrs,
+                        }},
+                        upsert=True,
+                    )
+                    count += 1
+            except Exception as e:
+                log.exception("Plan sync failed for service type %s", st_id)
+                errors.append(f"plans (service type {st_id}): {e}")
         return count
 
     def _fetch_plan_items(self, plan_id: str) -> list:

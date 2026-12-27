@@ -2,6 +2,8 @@ import threading
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from planning_center_mcp.sync import SyncManager
 
 
@@ -77,3 +79,54 @@ class TestLastSync:
         mgr.pco.iterate.side_effect = RuntimeError("API down")
         mgr.sync_all()
         mgr.db.sync_meta.update_one.assert_not_called()
+
+
+def _rec(rec_id, relationships=None, **attributes):
+    return {"data": {"id": rec_id, "attributes": attributes, "relationships": relationships or {}}}
+
+
+def _manager(listings, service_types=("1", "2"), last_sync=None):
+    """A manager whose PCO answers by URL suffix; an Exception value is raised."""
+    db, pco = MagicMock(), MagicMock()
+    db.sync_meta.find_one.return_value = {"timestamp": last_sync} if last_sync else None
+    db.service_types.find.return_value = [{"_id": i, "name": f"Type {i}"} for i in service_types]
+    db.songs.find_one.return_value = None
+    db.plans.find.return_value = []
+
+    def iterate(url, **kwargs):
+        matches = [key for key in listings if url.endswith(key)]
+        if not matches:
+            return iter([])
+        value = listings[max(matches, key=len)]
+        if isinstance(value, Exception):
+            raise value
+        return iter(value)
+
+    pco.iterate.side_effect = iterate
+    return SyncManager(db, pco)
+
+
+_TYPES = [_rec("1", name="Type 1"), _rec("2", name="Type 2")]
+
+
+class TestServiceTypes:
+    def test_one_failing_type_does_not_stop_the_others(self):
+        mgr = _manager({
+            "/service_types": _TYPES,
+            "/service_types/1/teams": RuntimeError("404"),
+            "/service_types/2/plans": [_rec("p2")],
+        })
+        result = mgr.sync_all()
+        assert result["plans"] == 1
+        assert result["errors"] == ["plans (service type 1): 404"]
+
+    def test_unlisted_types_are_removed(self):
+        mgr = _manager({"/service_types": _TYPES})
+        mgr.sync_all()
+        mgr.db.service_types.delete_many.assert_called_once_with({"_id": {"$nin": ["1", "2"]}})
+
+    @pytest.mark.parametrize("listing", [[], RuntimeError("boom")])
+    def test_types_are_kept_after_an_empty_or_failed_listing(self, listing):
+        mgr = _manager({"/service_types": listing})
+        mgr.sync_all()
+        mgr.db.service_types.delete_many.assert_not_called()
