@@ -1,5 +1,5 @@
 import re
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 
 from pymongo.database import Database
 
@@ -7,16 +7,37 @@ CONFIRMED = ["C", "confirmed"]
 DECLINED = ["D", "declined"]
 
 
+def _months_ago(months: int) -> str:
+    return (datetime.now(timezone.utc) - timedelta(days=months * 30)).isoformat()
+
+
+def _date_range(months: int, start_date: str | None, end_date: str | None) -> dict:
+    """Condition on sort_date. Either bound may be omitted; a date-only end_date is inclusive."""
+    condition = {"$gte": start_date or _months_ago(months)}
+    if end_date and len(end_date) == 10:
+        try:
+            # sort_date is a full timestamp, which sorts after the bare date of the same day
+            condition["$lt"] = (date.fromisoformat(end_date) + timedelta(days=1)).isoformat()
+            return condition
+        except (ValueError, OverflowError):
+            pass
+    condition["$lte"] = end_date or datetime.now(timezone.utc).isoformat()
+    return condition
+
+
+def period_label(months: int, start_date: str | None = None, end_date: str | None = None) -> str:
+    """Describe the range the reports query for the same arguments."""
+    if start_date:
+        return f"{start_date} to {end_date or 'now'}"
+    if end_date:
+        return f"{_months_ago(months)[:10]} to {end_date}"
+    return f"last {months} months"
+
+
 def song_usage(db: Database, months: int = 3, service_type_ids: list[str] | None = None,
                start_date: str | None = None, end_date: str | None = None,
                tags: list[str] | None = None) -> list[dict]:
-    if start_date and end_date:
-        cutoff, now = start_date, end_date
-    else:
-        now = datetime.now(timezone.utc).isoformat()
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=months * 30)).isoformat()
-
-    match_filter = {"sort_date": {"$gte": cutoff, "$lte": now}}
+    match_filter = {"sort_date": _date_range(months, start_date, end_date)}
     if service_type_ids:
         match_filter["service_type_id"] = {"$in": service_type_ids}
 
@@ -58,13 +79,7 @@ def song_usage(db: Database, months: int = 3, service_type_ids: list[str] | None
 def volunteer_activity(db: Database, months: int = 3, service_type_ids: list[str] | None = None,
                        start_date: str | None = None, end_date: str | None = None,
                        team_names: list[str] | None = None) -> list[dict]:
-    if start_date and end_date:
-        cutoff, now = start_date, end_date
-    else:
-        now = datetime.now(timezone.utc).isoformat()
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=months * 30)).isoformat()
-
-    match_filter = {"sort_date": {"$gte": cutoff, "$lte": now}}
+    match_filter = {"sort_date": _date_range(months, start_date, end_date)}
     if service_type_ids:
         match_filter["service_type_id"] = {"$in": service_type_ids}
 
@@ -564,14 +579,8 @@ def volunteer_decline_patterns(db: Database, months: int = 3, min_declines: int 
 def song_key_usage(db: Database, months: int = 6,
                    start_date: str | None = None,
                    end_date: str | None = None) -> list[dict]:
-    if start_date and end_date:
-        cutoff, now = start_date, end_date
-    else:
-        now = datetime.now(timezone.utc).isoformat()
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=months * 30)).isoformat()
-
     pipeline = [
-        {"$match": {"sort_date": {"$gte": cutoff, "$lte": now}}},
+        {"$match": {"sort_date": _date_range(months, start_date, end_date)}},
         {"$unwind": "$items"},
         {"$match": {
             "items.song_id": {"$ne": None},

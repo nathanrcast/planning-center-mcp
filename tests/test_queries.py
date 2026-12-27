@@ -1,6 +1,8 @@
 from unittest.mock import MagicMock
 from datetime import datetime, timezone, timedelta
 
+import pytest
+
 from planning_center_mcp.queries import (
     song_usage,
     volunteer_activity,
@@ -12,6 +14,8 @@ from planning_center_mcp.queries import (
     songs_by_tags,
     songs_missing_lyrics,
     sync_status,
+    song_key_usage,
+    period_label,
 )
 
 
@@ -40,7 +44,7 @@ class TestSongUsage:
         pipeline = db.plans.aggregate.call_args[0][0]
         match_filter = pipeline[0]["$match"]
         assert match_filter["sort_date"]["$gte"] == "2024-01-01"
-        assert match_filter["sort_date"]["$lte"] == "2024-06-30"
+        assert match_filter["sort_date"]["$lt"] == "2024-07-01"
 
     def test_filters_by_service_type(self):
         db = _mock_db()
@@ -262,3 +266,30 @@ class TestSongsByTags:
             {"_id": "1", "title": "alleluia", "tags": ["Joy"]},
         ]
         assert [s["title"] for s in songs_by_tags(db, ["Joy"])] == ["alleluia", "Zion"]
+
+
+def _sort_date_condition(query, **kwargs):
+    db = _mock_db()
+    db.plans.aggregate.return_value = []
+    query(db, months=3, **kwargs)
+    return db.plans.aggregate.call_args[0][0][0]["$match"]["sort_date"]
+
+
+class TestDateRange:
+    @pytest.mark.parametrize("query", [song_usage, volunteer_activity, song_key_usage])
+    def test_date_only_end_includes_that_day(self, query):
+        condition = _sort_date_condition(query, start_date="2024-01-01", end_date="2024-12-31")
+        assert condition == {"$gte": "2024-01-01", "$lt": "2025-01-01"}
+
+    def test_each_bound_applies_on_its_own(self):
+        now = datetime.now(timezone.utc).isoformat()
+        start_only = _sort_date_condition(song_usage, start_date="2020-01-01")
+        assert start_only["$gte"] == "2020-01-01" and start_only["$lte"] >= now
+        end_only = _sort_date_condition(song_usage, end_date="2024-06-30T12:00:00Z")
+        assert end_only["$lte"] == "2024-06-30T12:00:00Z" and "2020" < end_only["$gte"] < now
+
+    def test_period_labels_match_the_range(self):
+        assert period_label(3) == "last 3 months"
+        assert period_label(3, "2024-01-01") == "2024-01-01 to now"
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=90)).date().isoformat()
+        assert period_label(3, end_date="2030-01-01") == f"{cutoff} to 2030-01-01"

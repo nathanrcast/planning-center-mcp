@@ -21,6 +21,7 @@ from planning_center_mcp.queries import (
     songs_by_tags,
     songs_missing_lyrics,
     sync_status,
+    period_label,
 )
 from planning_center_mcp.sync import SyncManager
 
@@ -43,7 +44,7 @@ def register_report_tools(mcp: object, db: Database, sync_mgr: SyncManager):
         """Ranked song usage. Filter by service_type_ids, start_date/end_date (ISO), or months."""
         results = song_usage(db, months, service_type_ids=service_type_ids,
                              start_date=start_date, end_date=end_date)
-        period = f"{start_date} to {end_date}" if start_date and end_date else f"last {months} months"
+        period = period_label(months, start_date, end_date)
         return {"period": period, "songs": results[:limit], "total": len(results)}
 
     @mcp.tool
@@ -59,7 +60,7 @@ def register_report_tools(mcp: object, db: Database, sync_mgr: SyncManager):
         results = volunteer_activity(db, months, service_type_ids=service_type_ids,
                                      start_date=start_date, end_date=end_date,
                                      team_names=team_names)
-        period = f"{start_date} to {end_date}" if start_date and end_date else f"last {months} months"
+        period = period_label(months, start_date, end_date)
         return {"period": period, "volunteers": results[:limit], "total": len(results)}
 
     @mcp.tool
@@ -162,7 +163,7 @@ def register_report_tools(mcp: object, db: Database, sync_mgr: SyncManager):
         Use this to answer questions like 'what keys are used most often?' or
         'what is the most common worship key?'. Filter by months or ISO start_date/end_date."""
         results = song_key_usage(db, months=months, start_date=start_date, end_date=end_date)
-        period = f"{start_date} to {end_date}" if start_date and end_date else f"last {months} months"
+        period = period_label(months, start_date, end_date)
         if not results:
             return {"period": period, "keys": [], "total": 0}
         return {"period": period, "keys": results, "total": sum(r["count"] for r in results)}
