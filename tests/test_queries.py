@@ -21,6 +21,7 @@ from planning_center_mcp.queries import (
     songs_by_key,
     person_song_preferences,
     service_bpm_flow,
+    person_song_keys,
 )
 
 
@@ -336,3 +337,21 @@ class TestFuturePlans:
         when, date_field, otherwise = group["last_played"]["$max"]["$cond"]
         assert when["$lte"][0] == "$sort_date" and when["$lte"][1] <= datetime.now(timezone.utc).isoformat()
         assert (date_field, otherwise) == ("$sort_date", None)
+
+
+class TestAssignmentCounting:
+    def test_volunteer_counted_once_per_plan(self):
+        db = _mock_db()
+        db.plans.aggregate.return_value = []
+        volunteer_activity(db)
+        pipeline = db.plans.aggregate.call_args[0][0]
+        assert pipeline[3]["$group"]["plans"] == {"$addToSet": "$_id"}
+        assert pipeline[4]["$project"]["count"] == {"$size": "$plans"}
+
+    @pytest.mark.parametrize("query", [person_song_keys, person_song_preferences])
+    def test_declined_assignments_are_excluded(self, query):
+        db = _mock_db()
+        db.plans.aggregate.return_value = []
+        query(db, "Ann")
+        member = db.plans.aggregate.call_args[0][0][0]["$match"]["team_members"]["$elemMatch"]
+        assert member["status"] == {"$nin": ["D", "declined"]}

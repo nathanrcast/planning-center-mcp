@@ -111,9 +111,10 @@ def volunteer_activity(db: Database, months: int = 3, service_type_ids: list[str
         {"$match": team_match},
         {"$group": {
             "_id": "$team_members.name",
-            "count": {"$sum": 1},
+            "plans": {"$addToSet": "$_id"},
             "teams": {"$addToSet": "$team_members.team_name"},
         }},
+        {"$project": {"count": {"$size": "$plans"}, "teams": 1}},
         {"$sort": {"count": -1}},
     ]
     results = list(db.plans.aggregate(pipeline))
@@ -342,7 +343,8 @@ def person_song_keys(db: Database, person_name: str,
                      role: str | None = None,
                      months: int | None = None,
                      song_title: str | None = None) -> dict:
-    member_filter: dict = {"name": {"$regex": re.escape(person_name), "$options": "i"}}
+    member_filter: dict = {"name": {"$regex": re.escape(person_name), "$options": "i"},
+                           "status": {"$nin": DECLINED}}
     if role:
         member_filter["position_name"] = {"$regex": re.escape(role), "$options": "i"}
 
@@ -428,7 +430,8 @@ def songs_by_key(db: Database, key_name: str) -> list[dict]:
 def person_song_preferences(db: Database, person_name: str,
                              role: str | None = None,
                              months: int | None = None) -> dict:
-    member_filter: dict = {"name": {"$regex": re.escape(person_name), "$options": "i"}}
+    member_filter: dict = {"name": {"$regex": re.escape(person_name), "$options": "i"},
+                           "status": {"$nin": DECLINED}}
     if role:
         member_filter["position_name"] = {"$regex": re.escape(role), "$options": "i"}
     match: dict = {"team_members": {"$elemMatch": member_filter}}
