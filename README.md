@@ -62,7 +62,7 @@ Includes a built-in AI agent (`ask_question`) that accepts natural language ques
 | Tool | Description |
 |------|-------------|
 | `song_usage_report` | Ranked song play counts with optional date range and service type filters |
-| `song_detail_report` | Full song details: arrangements, key-per-schedule history |
+| `song_detail_report` | Full song details: arrangements, times played in each key, key-per-schedule history |
 | `song_key_usage_report` | Keys ranked by frequency across all songs in a time period |
 | `songs_by_key_report` | All songs ever played in a specific key (e.g. `G`, `Bb`), ranked by count |
 | `songs_not_played_report` | Songs not played in the last N months — sorted by most recently used before the cutoff |
