@@ -53,6 +53,12 @@ def _find_song(db: Database, title: str) -> dict | None:
     return db.songs.find_one({"title": exact}) or db.songs.find_one({"title": partial})
 
 
+def _service_type_match(db: Database, name: str) -> dict:
+    """The service type called name, or failing that every type containing it."""
+    exact, partial = _name_matches(name)
+    return exact if db.plans.find_one({"service_type_name": exact}, {"_id": 1}) else partial
+
+
 def song_usage(db: Database, months: int = 3, service_type_ids: list[str] | None = None,
                start_date: str | None = None, end_date: str | None = None,
                tags: list[str] | None = None) -> list[dict]:
@@ -222,12 +228,10 @@ def songs_missing_lyrics(db: Database) -> list[dict]:
 
 def service_plans(db: Database, service_type_name: str, count: int = 5) -> list[dict]:
     now = datetime.now(timezone.utc).isoformat()
-    exact, partial = _name_matches(service_type_name)
-    name_match = exact if db.plans.find_one({"service_type_name": exact}, {"_id": 1}) else partial
     plans = list(
         db.plans.find(
             {
-                "service_type_name": name_match,
+                "service_type_name": _service_type_match(db, service_type_name),
                 "sort_date": {"$lte": now},
             },
             sort=[("sort_date", -1)],
@@ -521,7 +525,7 @@ def service_position_patterns(db: Database, position: str = "intro", limit: int 
 def service_bpm_flow(db: Database, service_type_name: str | None = None, count: int = 10) -> list[dict]:
     match: dict = {"sort_date": {"$lte": datetime.now(timezone.utc).isoformat()}}
     if service_type_name:
-        match["service_type_name"] = {"$regex": re.escape(service_type_name), "$options": "i"}
+        match["service_type_name"] = _service_type_match(db, service_type_name)
     plans = list(db.plans.find(match, sort=[("sort_date", -1)], limit=count))
     result = []
     for plan in plans:

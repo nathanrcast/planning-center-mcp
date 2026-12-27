@@ -322,11 +322,12 @@ class TestExactNameFirst:
         assert patterns == [r"^Holy\ \($", r"Holy\ \("]
 
     @pytest.mark.parametrize("exact_exists, expected", [({"_id": "p"}, "^Sunday$"), (None, "Sunday")])
-    def test_service_type_name(self, exact_exists, expected):
+    @pytest.mark.parametrize("query", [service_plans, service_bpm_flow])
+    def test_service_type_name(self, query, exact_exists, expected):
         db = _mock_db()
         db.plans.find_one.return_value = exact_exists
         db.plans.find.return_value = []
-        service_plans(db, "Sunday")
+        query(db, "Sunday")
         assert db.plans.find.call_args[0][0]["service_type_name"]["$regex"] == expected
 
 
