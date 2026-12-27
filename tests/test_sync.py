@@ -277,15 +277,15 @@ class TestPruning:
 
 
 class TestPlanIsolation:
-    def test_one_bad_plan_does_not_block_later_ones_and_skips_the_prune(self):
+    def test_one_bad_plan_blocks_neither_later_ones_nor_the_prune(self):
         mgr = _memory_sync(_Pco({
             "/service_types": [_TYPES[0]],
             "/service_types/1/plans": [_rec("bad"), _rec("p2")],
             "/plans/bad/items": RuntimeError("500"),
-        }), plans=[{"_id": "gone", "service_type_id": "1"}])
+        }), plans=[{"_id": "gone", "service_type_id": "1"}, {"_id": "bad", "service_type_id": "1"}])
         result = mgr.sync_all(full=True)
         assert result["errors"] == ["plan bad: 500"]
-        assert result["plans"] == 1 and set(mgr.db.plans.docs) == {"gone", "p2"}
+        assert result["plans"] == 1 and set(mgr.db.plans.docs) == {"bad", "p2"}
 
 
 class TestShortListing:
@@ -364,16 +364,15 @@ class TestProDownload:
 
 
 class TestSongIsolation:
-    def test_one_bad_song_is_recorded_and_the_rest_are_synced(self):
-        mgr = _manager({
+    def test_one_bad_song_blocks_neither_the_rest_nor_the_prune(self):
+        mgr = _memory_sync(_Pco({
             "/services/v2/songs": [_rec("s1"), _rec("s2")],
             "/songs/s1/arrangements": RuntimeError("bad song"),
-        })
+        }), songs=[{"_id": "s1"}, {"_id": "gone"}])
         result = mgr.sync_all(full=True)
         assert result["songs"] == 1
         assert result["errors"] == ["song s1: bad song"]
-        assert mgr.db.songs.update_one.call_args.args[0] == {"_id": "s2"}
-        mgr.db.songs.delete_many.assert_not_called()
+        assert set(mgr.db.songs.docs) == {"s1", "s2"}
 
 
 class TestProWithoutText:

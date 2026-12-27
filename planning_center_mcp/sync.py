@@ -145,7 +145,6 @@ class SyncManager:
                 run.types.pop(st_id, None)  # everything is fetched again if it returns
                 continue
             seen = []
-            failed = 0
             type_since = _earliest(since, run.types.get(st_id, since))
             try:
                 teams_map = self._fetch_teams_for_service_type(st_id)
@@ -155,12 +154,10 @@ class SyncManager:
                     params["updated_after"] = type_since
                 for plan in self._listing(f"/services/v2/service_types/{st_id}/plans", **params):
                     seen.append(plan["id"])
-                    if self._try_plan(run, st, plan["id"], plan, teams_map):
-                        count += 1
-                    else:
-                        failed += 1
+                    count += self._try_plan(run, st, plan["id"], plan, teams_map)
                 run.types.pop(st_id, None)
-                if since is None and seen and not failed:
+                # A plan that failed is in seen, so it is never a candidate
+                if since is None and seen:
                     found = self._reconcile(
                         self.db.plans, {"service_type_id": st_id}, seen, "/services/v2/plans/",
                         lambda plan_id, plan: self._try_plan(run, st, plan_id, plan, teams_map))
@@ -297,17 +294,15 @@ class SyncManager:
 
     def _sync_songs(self, run: _Run, since: str | None = None) -> int:
         seen = []
-        failed = 0
+        count = 0
         params = {}
         if since:
             params["filter"] = "updated_after"
             params["updated_after"] = since
         for song in self._listing("/services/v2/songs", **params):
             seen.append(song["id"])
-            if not self._try_song(run, song["id"], song):
-                failed += 1
-        count = len(seen) - failed
-        if since is None and seen and not failed:
+            count += self._try_song(run, song["id"], song)
+        if since is None and seen:
             found = self._reconcile(self.db.songs, {}, seen, "/services/v2/songs/",
                                     partial(self._try_song, run))
             seen.extend(found)
