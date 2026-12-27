@@ -1,4 +1,5 @@
 import logging
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -10,6 +11,9 @@ from pypco import PCO
 from planning_center_mcp.propresenter import PARSER_VERSION, lyrics_from_pro
 
 log = logging.getLogger(__name__)
+
+# A .pro is protobuf, whose second byte is a length and can itself be "<"
+_MARKUP = re.compile(rb"\s*<[!?a-zA-Z]")
 
 
 def _status(exc: Exception) -> int | None:
@@ -378,14 +382,14 @@ class SyncManager:
             url = opened["data"]["attributes"]["attachment_url"]
             download = requests.get(url, timeout=60)
             download.raise_for_status()
-            # A login page or an empty body can arrive with a 200
-            if b"{\\rtf" not in download.content:
+            # A login or error page, or an empty body, can arrive with a 200
+            if not download.content.strip() or _MARKUP.match(download.content):
                 raise ValueError("response is not a ProPresenter file")
             text = lyrics_from_pro(download.content)
         except Exception as exc:
             log.warning("ProPresenter lyrics unavailable for song %s: %s", song_id, exc)
-            # PCO can never open a few files (422), so there is nothing to retry
-            if _status(exc) == 422:
+            # PCO can never open a few files (422), and a 404 is gone: nothing to retry
+            if _status(exc) in (404, 422):
                 return stored, None
             # A download error's message carries the signed file URL, so report only the status
             status = _status(exc) or getattr(getattr(exc, "response", None), "status_code", None)

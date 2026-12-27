@@ -301,7 +301,7 @@ class TestProDownload:
         with patch("planning_center_mcp.sync.requests.get", return_value=response):
             assert mgr._fetch_pro_lyrics("s1") == (stored, "HTTP 403")
 
-    @pytest.mark.parametrize("body", [b"", b"<html>login</html>", rb"{\rtf0\pard }"])
+    @pytest.mark.parametrize("body", [b"", b"  \n", b"<html>login</html>", b'\n<?xml version="1.0"?>', rb"{\rtf0\pard }"])
     def test_a_200_without_lyrics_keeps_the_stored_lyrics(self, body):
         mgr = _manager({"/songs/s1/attachments": [_rec("a1", filename="x.pro", updated_at="new")]})
         stored = {"text": "Amazing grace", "attachment_id": "a1", "updated_at": "old"}
@@ -323,6 +323,21 @@ class TestSongIsolation:
         assert result["errors"] == ["song s1: bad song"]
         assert mgr.db.songs.update_one.call_args.args[0] == {"_id": "s2"}
         mgr.db.songs.delete_many.assert_not_called()
+
+
+class TestProWithoutText:
+    # The second header is 60 bytes long, so the file starts with a "<" after whitespace
+    @pytest.mark.parametrize("body", [b"\n&\x08\x02\x12\x0fImage only", b"\n<\x08\x02\x12\x0fImage only"])
+    def test_an_image_only_file_is_stored_as_empty_and_not_retried(self, body):
+        pco = _Pco({"/service_types": [_TYPES[0]], "/services/v2/songs": [_rec("s1")],
+                    "/songs/s1/attachments": [_rec("a1", filename="x.pro", updated_at="u1")]})
+        mgr = _memory_sync(pco)
+        response = requests.Response()
+        response.status_code, response._content = 200, body
+        with patch("planning_center_mcp.sync.requests.get", return_value=response):
+            assert "errors" not in mgr.sync_all()
+        assert mgr.db.songs.docs["s1"]["pro_lyrics"]["text"] == ""
+        assert mgr.db.sync_meta.docs["failed"]["pro"] == []
 
 
 class TestRetries:
@@ -383,9 +398,10 @@ class TestRetries:
         assert mgr.db.songs.docs["s1"]["pro_lyrics"]["text"] == "Joy"
         assert mgr.db.sync_meta.docs["failed"]["pro"] == []
 
-    def test_a_file_pco_cannot_open_is_not_a_failure(self):
+    @pytest.mark.parametrize("status", [404, 422])
+    def test_a_file_pco_cannot_open_is_not_a_failure(self, status):
         pco, mgr = self._sync({"/services/v2/songs": [_rec("s1")],
                                "/songs/s1/attachments": [_rec("a1", filename="x.pro")]})
-        pco.post = MagicMock(side_effect=_http_error(422))
+        pco.post = MagicMock(side_effect=_http_error(status))
         assert "errors" not in mgr.sync_all()
         assert mgr.db.sync_meta.docs["failed"]["pro"] == []
