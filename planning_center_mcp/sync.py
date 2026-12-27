@@ -131,7 +131,7 @@ class SyncManager:
                     f"/services/v2/service_types/{st_id}/plans", **params
                 ):
                     seen.append(plan["data"]["id"])
-                    if self._try_plan(run, st, plan["data"], teams_map):
+                    if self._try_plan(run, st, seen[-1], plan["data"], teams_map):
                         count += 1
                     else:
                         failed += 1
@@ -143,15 +143,15 @@ class SyncManager:
             listed.update(seen)
         return count + self._retry_plans(run, service_types, listed)
 
-    def _try_plan(self, run: _Run, service_type: dict, plan: dict, teams_map: dict) -> bool:
+    def _try_plan(self, run: _Run, service_type: dict, plan_id: str, plan: dict, teams_map: dict) -> bool:
         try:
             self._store_plan(service_type, plan, teams_map)
         except Exception as e:
-            log.exception("Sync failed for plan %s", plan["id"])
-            run.plans[plan["id"]] = service_type["_id"]
-            run.error(f"plan {plan['id']}", e)
+            log.exception("Sync failed for plan %s", plan_id)
+            run.plans[plan_id] = service_type["_id"]
+            run.error(f"plan {plan_id}", e)
             return False
-        run.plans.pop(plan["id"], None)
+        run.plans.pop(plan_id, None)
         return True
 
     def _retry_plans(self, run: _Run, service_types: dict, listed: set) -> int:
@@ -168,7 +168,7 @@ class SyncManager:
                 else:
                     run.error(f"plan {plan_id}", e)
                 continue
-            count += self._try_plan(run, service_types[st_id], plan, teams_map)
+            count += self._try_plan(run, service_types[st_id], plan_id, plan, teams_map)
         return count
 
     def _store_plan(self, service_type: dict, plan: dict, teams_map: dict) -> None:
@@ -252,14 +252,13 @@ class SyncManager:
             params["updated_after"] = since
         for song in self.pco.iterate("/services/v2/songs", **params):
             seen.append(song["data"]["id"])
-            if not self._try_song(run, song["data"]):
+            if not self._try_song(run, seen[-1], song["data"]):
                 failed += 1
         if since is None and seen and not failed:
             self._delete_gone(self.db.songs, {}, seen, "/services/v2/songs/")
         return len(seen) - failed + self._retry_songs(run, set(seen))
 
-    def _try_song(self, run: _Run, song: dict) -> bool:
-        song_id = song["id"]
+    def _try_song(self, run: _Run, song_id: str, song: dict) -> bool:
         try:
             self._store_song(run, song)
         except Exception as e:
@@ -319,7 +318,7 @@ class SyncManager:
                 else:
                     run.error(f"song {song_id}", e)
                 continue
-            count += self._try_song(run, song)
+            count += self._try_song(run, song_id, song)
         for song_id in sorted(run.pro - listed - retried):
             try:
                 pro_lyrics, failure = self._fetch_pro_lyrics(song_id)

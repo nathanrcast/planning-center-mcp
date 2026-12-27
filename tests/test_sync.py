@@ -337,6 +337,13 @@ class TestRetries:
         assert "p1" in mgr.db.plans.docs and "s1" in mgr.db.songs.docs
         assert mgr.db.sync_meta.docs["last_attempt"]["failed_count"] == 0
 
+    def test_an_unreadable_retry_response_fails_only_that_record(self):
+        _, mgr = self._sync({}, {"/plans/p1": {"data": []}, "/songs/s1": {"data": []}},
+                            sync_meta=[{"_id": "failed", "plans": {"p1": "1"}, "songs": ["s1"]}])
+        result = mgr.sync_all()
+        assert [e.split(":")[0] for e in result["errors"]] == ["plan p1", "song s1"]
+        assert mgr.get_last_sync()
+
     def test_a_retried_record_pco_no_longer_has_is_dropped(self):
         _, mgr = self._sync({}, sync_meta=[{"_id": "failed", "plans": {"p1": "1"}, "songs": ["s1"], "pro": ["s2"]}])
         mgr.pco.listings["/songs/s2/attachments"] = _http_error(404)
