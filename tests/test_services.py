@@ -558,6 +558,12 @@ class TestAssignTags:
         _register_and_get_tools(pco)["assign_tags_to_song"]("5", ["Joy"], replace=True)
         assert self._sent_ids(pco) == ["2"]
 
+    def test_replace_with_an_unmatched_name_writes_nothing(self):
+        pco = self._pco()
+        result = _register_and_get_tools(pco)["assign_tags_to_song"]("5", ["Joy", "Typo"], replace=True)
+        assert result.startswith("Error:") and "Typo" in result
+        pco.post.assert_not_called()
+
     @pytest.mark.parametrize("names, iterate_error", [(["Typo"], None), (["Joy"], RuntimeError("down"))])
     def test_writes_nothing_without_a_match_or_the_current_tags(self, names, iterate_error):
         pco = self._pco()

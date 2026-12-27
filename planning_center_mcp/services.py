@@ -331,18 +331,21 @@ def register_tools(mcp: object, pco: PCO):
     @_pco_error_handler
     def assign_tags_to_song(song_id: str, tag_names: list[str], replace: bool = False) -> str:
         """Add tags to a song, keeping the ones it already has. Set replace=True only
-        to drop all its other tags and leave just tag_names. Use get_song_tags to
-        discover valid names; unmatched names are listed in the result."""
+        to drop all its other tags and leave just tag_names; then every name must match.
+        Use get_song_tags to discover valid names; unmatched names are listed in the result."""
         song_id = _require_id("song_id", song_id)
         tag_groups_response = pco.get(
             "/services/v2/tag_groups", include="tags", filter="song"
         )
         all_tags = tag_groups_response.get("included", [])
         matched = [t for t in all_tags if t["attributes"]["name"] in tag_names]
-        if not matched:
-            return f"No matching tags found for: {tag_names}"
         found = {t["attributes"]["name"] for t in matched}
         unmatched = [name for name in tag_names if name not in found]
+        # Replacing with part of the list would drop tags the caller meant to keep
+        if replace and unmatched:
+            return f"Error: no tag matched {unmatched}; nothing was changed."
+        if not matched:
+            return f"No matching tags found for: {tag_names}"
         tag_ids = [t["id"] for t in matched]
         if not replace:
             # assign_tags overwrites the whole set, so send the current tags back with it
