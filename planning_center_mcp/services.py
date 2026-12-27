@@ -31,6 +31,11 @@ def slim_response(data):
     return data
 
 
+def _all_rows(pco, url, **params) -> list:
+    """Every row of a PCO collection, not just the first page."""
+    return [row["data"] for row in pco.iterate(url, per_page=100, **params)]
+
+
 class InvalidIdError(ValueError):
     pass
 
@@ -324,18 +329,29 @@ def register_tools(mcp: object, pco: PCO):
 
     @mcp.tool
     @_pco_error_handler
-    def assign_tags_to_song(song_id: str, tag_names: list[str]) -> str:
-        """Tag a song. Use get_song_tags to discover valid names."""
+    def assign_tags_to_song(song_id: str, tag_names: list[str], replace: bool = False) -> str:
+        """Add tags to a song, keeping the ones it already has. Set replace=True only
+        to drop all its other tags and leave just tag_names. Use get_song_tags to
+        discover valid names; unmatched names are listed in the result."""
         song_id = _require_id("song_id", song_id)
         tag_groups_response = pco.get(
             "/services/v2/tag_groups", include="tags", filter="song"
         )
         all_tags = tag_groups_response.get("included", [])
-        tag_ids = [
-            t["id"] for t in all_tags if t["attributes"]["name"] in tag_names
-        ]
-        if not tag_ids:
+        matched = [t for t in all_tags if t["attributes"]["name"] in tag_names]
+        if not matched:
             return f"No matching tags found for: {tag_names}"
+        found = {t["attributes"]["name"] for t in matched}
+        unmatched = [name for name in tag_names if name not in found]
+        tag_ids = [t["id"] for t in matched]
+        if not replace:
+            # assign_tags overwrites the whole set, so send the current tags back with it
+            try:
+                current = _all_rows(pco, f"/services/v2/songs/{song_id}/tags")
+            except Exception:
+                log.exception("Could not read tags of song %s", song_id)
+                return f"Could not read the current tags of song {song_id}; nothing was changed."
+            tag_ids = list(dict.fromkeys([t["id"] for t in current] + tag_ids))
         body = {
             "data": {
                 "type": "TagAssignment",
@@ -345,7 +361,10 @@ def register_tools(mcp: object, pco: PCO):
             }
         }
         pco.post(f"/services/v2/songs/{song_id}/assign_tags", body)
-        return f"Assigned {len(tag_ids)} tag(s) to song {song_id}"
+        result = f"Assigned {len(matched)} tag(s) to song {song_id}"
+        if unmatched:
+            result += f". No tag matched: {unmatched}"
+        return result
 
     @mcp.tool
     @_pco_error_handler

@@ -528,3 +528,33 @@ class TestWhereFilters:
         pco, sent = _wire_pco({"data": []})
         _register_and_get_tools(pco)[tool](**kwargs)
         assert parse_qs(urlsplit(sent[0]).query) == expected
+
+
+class TestAssignTags:
+    def _pco(self):
+        pco = MagicMock()
+        pco.get.return_value = {"included": [{"id": "2", "attributes": {"name": "Joy"}}]}
+        pco.iterate.side_effect = lambda url, **k: iter([{"data": {"id": "1"}}])
+        return pco
+
+    def _sent_ids(self, pco):
+        return [t["id"] for t in pco.post.call_args.args[1]["data"]["relationships"]["tags"]["data"]]
+
+    def test_keeps_current_tags_and_reports_unmatched_names(self):
+        pco = self._pco()
+        result = _register_and_get_tools(pco)["assign_tags_to_song"]("5", ["Joy", "Typo"])
+        assert self._sent_ids(pco) == ["1", "2"]
+        assert "Assigned 1 tag(s)" in result and "Typo" in result
+
+    def test_replace_drops_current_tags(self):
+        pco = self._pco()
+        _register_and_get_tools(pco)["assign_tags_to_song"]("5", ["Joy"], replace=True)
+        assert self._sent_ids(pco) == ["2"]
+
+    @pytest.mark.parametrize("names, iterate_error", [(["Typo"], None), (["Joy"], RuntimeError("down"))])
+    def test_writes_nothing_without_a_match_or_the_current_tags(self, names, iterate_error):
+        pco = self._pco()
+        pco.iterate.side_effect = iterate_error or pco.iterate.side_effect
+        result = _register_and_get_tools(pco)["assign_tags_to_song"]("5", names)
+        assert isinstance(result, str)
+        pco.post.assert_not_called()
