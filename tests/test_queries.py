@@ -156,13 +156,16 @@ class TestHelperQueries:
 
     def test_sync_status_with_data(self):
         db = _mock_db()
-        db.sync_meta.find_one.return_value = {"_id": "last_sync", "timestamp": "2024-06-01T12:00:00"}
-        assert sync_status(db) == {"last_sync": "2024-06-01T12:00:00"}
+        docs = {"last_sync": {"timestamp": "2024-06-01T12:00:00"},
+                "last_attempt": {"timestamp": "2024-06-02", "errors": ["plan 1"], "failed_count": 1}}
+        db.sync_meta.find_one.side_effect = lambda query: docs[query["_id"]]
+        assert sync_status(db) == {"last_sync": "2024-06-01T12:00:00", "last_attempt": "2024-06-02",
+                                   "errors": ["plan 1"], "failed_count": 1}
 
     def test_sync_status_no_data(self):
         db = _mock_db()
         db.sync_meta.find_one.return_value = None
-        assert sync_status(db) == {"last_sync": None}
+        assert sync_status(db) == {"last_sync": None, "last_attempt": None, "errors": [], "failed_count": 0}
 
 
 class TestSearchLyrics:

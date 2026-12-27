@@ -216,6 +216,6 @@ def register_report_tools(mcp: object, db: Database, sync_mgr: SyncManager):
 
     @mcp.tool
     def get_sync_status() -> dict:
-        """When the last data sync occurred."""
+        """When data was last synced, and what the latest attempt could not fetch."""
         return sync_status(db)
 

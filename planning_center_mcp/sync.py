@@ -16,6 +16,24 @@ def _status(exc: Exception) -> int | None:
     return getattr(exc, "status_code", None)
 
 
+class _Run:
+    """One sync's failures: what to report, and which records are still owed a retry."""
+
+    def __init__(self, owed: dict):
+        self.plans = dict(owed.get("plans") or {})  # plan id -> service type id
+        self.songs = set(owed.get("songs") or [])
+        self.pro = set(owed.get("pro") or [])  # ids of songs whose .pro could not be read
+        self.errors = []
+        self.summary = []  # stored where any signed-in user can read it, so no exception text
+        self.blocked = False  # a listing failed, so last_sync must not move
+
+    def error(self, what: str, detail, blocking: bool = False) -> None:
+        status = _status(detail)
+        self.errors.append(f"{what}: {detail}")
+        self.summary.append(f"{what} (HTTP {status})" if status else what)
+        self.blocked = self.blocked or blocking
+
+
 class SyncManager:
     def __init__(self, db: Database, pco: PCO):
         self.db = db
@@ -36,29 +54,35 @@ class SyncManager:
         started_at = datetime.now(timezone.utc).isoformat()
         last_sync = None if full else self.get_last_sync()
         stats = {"mode": "full" if last_sync is None else "incremental"}
-        errors = []
+        run = _Run(self.db.sync_meta.find_one({"_id": "failed"}) or {})
         for phase, fn in [
             ("service_types", self._sync_service_types),
-            ("plans", lambda: self._sync_plans(errors, since=last_sync)),
-            ("songs", lambda: self._sync_songs(errors, since=last_sync)),
-            ("people", lambda: self._sync_people(prune=last_sync is None and not errors)),
+            ("plans", lambda: self._sync_plans(run, since=last_sync)),
+            ("songs", lambda: self._sync_songs(run, since=last_sync)),
+            ("people", lambda: self._sync_people(prune=last_sync is None and not run.errors)),
         ]:
             try:
                 stats[phase] = fn()
             except Exception as e:
                 log.exception("Sync phase '%s' failed", phase)
                 stats[phase] = 0
-                errors.append(f"{phase}: {e}")
-        if not errors:
-            self.db.sync_meta.update_one(
-                {"_id": "last_sync"},
-                {"$set": {"timestamp": started_at}},
-                upsert=True,
-            )
+                run.error(phase, e, blocking=True)
+        self._record(run, started_at)
         stats["duration_seconds"] = round(time.time() - start, 1)
-        if errors:
-            stats["errors"] = errors
+        if run.errors:
+            stats["errors"] = run.errors
         return stats
+
+    def _record(self, run: _Run, started_at: str) -> None:
+        # The retry list is saved first, so last_sync never moves past a record it would lose
+        self._save_meta("failed", plans=run.plans, songs=sorted(run.songs), pro=sorted(run.pro))
+        self._save_meta("last_attempt", timestamp=started_at, errors=run.summary[:20],
+                        failed_count=len(run.plans) + len(run.songs) + len(run.pro))
+        if not run.blocked:
+            self._save_meta("last_sync", timestamp=started_at)
+
+    def _save_meta(self, key: str, **fields) -> None:
+        self.db.sync_meta.update_one({"_id": key}, {"$set": fields}, upsert=True)
 
     def _sync_service_types(self) -> int:
         seen = []
@@ -88,12 +112,13 @@ class SyncManager:
             teams[team["data"]["id"]] = team["data"]["attributes"]["name"]
         return teams
 
-    def _sync_plans(self, errors: list, since: str | None = None) -> int:
+    def _sync_plans(self, run: _Run, since: str | None = None) -> int:
         count = 0
-        for st in list(self.db.service_types.find()):
+        listed = set()
+        service_types = {st["_id"]: st for st in self.db.service_types.find()}
+        for st_id, st in service_types.items():
             if st.get("inactive"):
                 continue
-            st_id = st["_id"]
             seen = []
             failed = 0
             try:
@@ -105,20 +130,45 @@ class SyncManager:
                 for plan in self.pco.iterate(
                     f"/services/v2/service_types/{st_id}/plans", **params
                 ):
-                    plan_id = plan["data"]["id"]
-                    seen.append(plan_id)
-                    try:
-                        self._store_plan(st, plan["data"], teams_map)
+                    seen.append(plan["data"]["id"])
+                    if self._try_plan(run, st, plan["data"], teams_map):
                         count += 1
-                    except Exception as e:
-                        log.exception("Sync failed for plan %s", plan_id)
-                        errors.append(f"plan {plan_id}: {e}")
+                    else:
                         failed += 1
                 if since is None and seen and not failed:
                     self._delete_gone(self.db.plans, {"service_type_id": st_id}, seen, "/services/v2/plans/")
             except Exception as e:
                 log.exception("Plan sync failed for service type %s", st_id)
-                errors.append(f"plans (service type {st_id}): {e}")
+                run.error(f"plans (service type {st_id})", e, blocking=True)
+            listed.update(seen)
+        return count + self._retry_plans(run, service_types, listed)
+
+    def _try_plan(self, run: _Run, service_type: dict, plan: dict, teams_map: dict) -> bool:
+        try:
+            self._store_plan(service_type, plan, teams_map)
+        except Exception as e:
+            log.exception("Sync failed for plan %s", plan["id"])
+            run.plans[plan["id"]] = service_type["_id"]
+            run.error(f"plan {plan['id']}", e)
+            return False
+        run.plans.pop(plan["id"], None)
+        return True
+
+    def _retry_plans(self, run: _Run, service_types: dict, listed: set) -> int:
+        count = 0
+        for plan_id, st_id in list(run.plans.items()):
+            if plan_id in listed:
+                continue
+            try:
+                plan = self.pco.get(f"/services/v2/service_types/{st_id}/plans/{plan_id}")["data"]
+                teams_map = self._fetch_teams_for_service_type(st_id)
+            except Exception as e:
+                if _status(e) == 404:
+                    del run.plans[plan_id]
+                else:
+                    run.error(f"plan {plan_id}", e)
+                continue
+            count += self._try_plan(run, service_types[st_id], plan, teams_map)
         return count
 
     def _store_plan(self, service_type: dict, plan: dict, teams_map: dict) -> None:
@@ -193,7 +243,7 @@ class SyncManager:
             })
         return members
 
-    def _sync_songs(self, errors: list, since: str | None = None) -> int:
+    def _sync_songs(self, run: _Run, since: str | None = None) -> int:
         seen = []
         failed = 0
         params = {}
@@ -201,41 +251,88 @@ class SyncManager:
             params["filter"] = "updated_after"
             params["updated_after"] = since
         for song in self.pco.iterate("/services/v2/songs", **params):
-            song_id = song["data"]["id"]
-            seen.append(song_id)
-            try:
-                attrs = song["data"]["attributes"]
-
-                arrangements = self._fetch_song_arrangements(song_id)
-                schedules = self._fetch_song_schedules(song_id)
-                tags = self._fetch_song_tags(song_id)
-                pro_lyrics = self._fetch_pro_lyrics(song_id)
-
-                self.db.songs.update_one(
-                    {"_id": song_id},
-                    {"$set": {
-                        "title": attrs.get("title"),
-                        "author": attrs.get("author"),
-                        "ccli_number": attrs.get("ccli_number"),
-                        "copyright": attrs.get("copyright"),
-                        "created_at": attrs.get("created_at"),
-                        "updated_at": attrs.get("updated_at"),
-                        "last_scheduled_at": attrs.get("last_scheduled_at"),
-                        "arrangements": arrangements,
-                        "schedules": schedules,
-                        "tags": tags,
-                        "pro_lyrics": pro_lyrics,
-                        "raw_attributes": attrs,
-                    }},
-                    upsert=True,
-                )
-            except Exception as e:
-                log.exception("Sync failed for song %s", song_id)
-                errors.append(f"song {song_id}: {e}")
+            seen.append(song["data"]["id"])
+            if not self._try_song(run, song["data"]):
                 failed += 1
         if since is None and seen and not failed:
             self._delete_gone(self.db.songs, {}, seen, "/services/v2/songs/")
-        return len(seen) - failed
+        return len(seen) - failed + self._retry_songs(run, set(seen))
+
+    def _try_song(self, run: _Run, song: dict) -> bool:
+        song_id = song["id"]
+        try:
+            self._store_song(run, song)
+        except Exception as e:
+            log.exception("Sync failed for song %s", song_id)
+            run.songs.add(song_id)
+            run.error(f"song {song_id}", e)
+            return False
+        run.songs.discard(song_id)
+        return True
+
+    def _store_song(self, run: _Run, song: dict) -> None:
+        song_id = song["id"]
+        attrs = song["attributes"]
+
+        arrangements = self._fetch_song_arrangements(song_id)
+        schedules = self._fetch_song_schedules(song_id)
+        tags = self._fetch_song_tags(song_id)
+        pro_lyrics, pro_failure = self._fetch_pro_lyrics(song_id)
+
+        self.db.songs.update_one(
+            {"_id": song_id},
+            {"$set": {
+                "title": attrs.get("title"),
+                "author": attrs.get("author"),
+                "ccli_number": attrs.get("ccli_number"),
+                "copyright": attrs.get("copyright"),
+                "created_at": attrs.get("created_at"),
+                "updated_at": attrs.get("updated_at"),
+                "last_scheduled_at": attrs.get("last_scheduled_at"),
+                "arrangements": arrangements,
+                "schedules": schedules,
+                "tags": tags,
+                "pro_lyrics": pro_lyrics,
+                "raw_attributes": attrs,
+            }},
+            upsert=True,
+        )
+        self._note_pro(run, song_id, pro_failure)
+
+    def _note_pro(self, run: _Run, song_id: str, failure: str | None) -> None:
+        if failure:
+            run.pro.add(song_id)
+            run.error(f"pro lyrics for song {song_id}", failure)
+        else:
+            run.pro.discard(song_id)
+
+    def _retry_songs(self, run: _Run, listed: set) -> int:
+        count = 0
+        retried = run.songs - listed
+        for song_id in sorted(retried):
+            try:
+                song = self.pco.get(f"/services/v2/songs/{song_id}")["data"]
+            except Exception as e:
+                if _status(e) == 404:
+                    run.songs.discard(song_id)
+                    run.pro.discard(song_id)
+                else:
+                    run.error(f"song {song_id}", e)
+                continue
+            count += self._try_song(run, song)
+        for song_id in sorted(run.pro - listed - retried):
+            try:
+                pro_lyrics, failure = self._fetch_pro_lyrics(song_id)
+                if not failure:
+                    self.db.songs.update_one({"_id": song_id}, {"$set": {"pro_lyrics": pro_lyrics}})
+            except Exception as e:
+                if _status(e) == 404:
+                    run.pro.discard(song_id)
+                else:
+                    run.error(f"pro lyrics for song {song_id}", e)
+                continue
+            self._note_pro(run, song_id, failure)
+        return count
 
     def _fetch_song_arrangements(self, song_id: str) -> list:
         arrangements = []
@@ -252,8 +349,8 @@ class SyncManager:
             })
         return arrangements
 
-    def _fetch_pro_lyrics(self, song_id: str) -> dict | None:
-        """Slide text from the song's ProPresenter attachment, if it has one.
+    def _fetch_pro_lyrics(self, song_id: str) -> tuple[dict | None, str | None]:
+        """(Slide text from the song's ProPresenter attachment, why it could not be read).
 
         Many songs carry no lyrics in PCO itself but do have a `.pro` file.
         The download is skipped while the stored copy matches the attachment
@@ -266,14 +363,14 @@ class SyncManager:
                 attachment = (att["data"]["id"], attrs)
                 break
         if not attachment:
-            return None
+            return None, None
 
         attachment_id, attrs = attachment
         stored = (self.db.songs.find_one({"_id": song_id}, {"pro_lyrics": 1}) or {}).get("pro_lyrics")
         if (stored and stored.get("attachment_id") == attachment_id
                 and stored.get("updated_at") == attrs.get("updated_at")
                 and stored.get("parser_version") == PARSER_VERSION):
-            return stored
+            return stored, None
 
         try:
             opened = self.pco.post(f"/services/v2/attachments/{attachment_id}/open")
@@ -286,10 +383,15 @@ class SyncManager:
             text = lyrics_from_pro(download.content)
         except Exception as exc:
             log.warning("ProPresenter lyrics unavailable for song %s: %s", song_id, exc)
-            return stored
+            # PCO can never open a few files (422), so there is nothing to retry
+            if _status(exc) == 422:
+                return stored, None
+            # A download error's message carries the signed file URL, so report only the status
+            status = _status(exc) or getattr(getattr(exc, "response", None), "status_code", None)
+            return stored, f"HTTP {status}" if status else "download failed"
         if not text and stored and stored.get("text"):
             log.warning("ProPresenter file for song %s has no text; keeping the stored lyrics", song_id)
-            return stored
+            return stored, None
 
         return {
             "text": text,
@@ -297,7 +399,7 @@ class SyncManager:
             "filename": attrs.get("filename"),
             "updated_at": attrs.get("updated_at"),
             "parser_version": PARSER_VERSION,
-        }
+        }, None
 
     def _fetch_song_tags(self, song_id: str) -> list:
         tags = []

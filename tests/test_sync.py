@@ -81,7 +81,8 @@ class TestLastSync:
         mgr = _make_sync_manager()
         mgr.pco.iterate.side_effect = RuntimeError("API down")
         mgr.sync_all()
-        mgr.db.sync_meta.update_one.assert_not_called()
+        saved = [c.args[0]["_id"] for c in mgr.db.sync_meta.update_one.call_args_list]
+        assert "last_sync" not in saved and "last_attempt" in saved
 
 
 def _rec(rec_id, relationships=None, **attributes):
@@ -287,8 +288,7 @@ class TestProDownload:
         response = requests.Response()
         response.status_code, response._content = 403, b"<Error>AccessDenied</Error>"
         with patch("planning_center_mcp.sync.requests.get", return_value=response):
-            assert mgr._fetch_pro_lyrics("s1") == stored
-
+            assert mgr._fetch_pro_lyrics("s1") == (stored, "HTTP 403")
 
     @pytest.mark.parametrize("body", [b"", b"<html>login</html>", rb"{\rtf0\pard }"])
     def test_a_200_without_lyrics_keeps_the_stored_lyrics(self, body):
@@ -298,7 +298,7 @@ class TestProDownload:
         response = requests.Response()
         response.status_code, response._content = 200, body
         with patch("planning_center_mcp.sync.requests.get", return_value=response):
-            assert mgr._fetch_pro_lyrics("s1") == stored
+            assert mgr._fetch_pro_lyrics("s1")[0] == stored
 
 
 class TestSongIsolation:
@@ -312,3 +312,62 @@ class TestSongIsolation:
         assert result["errors"] == ["song s1: bad song"]
         assert mgr.db.songs.update_one.call_args.args[0] == {"_id": "s2"}
         mgr.db.songs.delete_many.assert_not_called()
+
+
+class TestRetries:
+    def _sync(self, listings, records=None, **collections):
+        pco = _Pco({"/service_types": [_TYPES[0]], **listings}, records)
+        return pco, _memory_sync(pco, **collections)
+
+    def test_failed_records_do_not_hold_last_sync_and_are_retried_until_they_succeed(self):
+        pco, mgr = self._sync({
+            "/service_types/1/plans": [_rec("p1")], "/plans/p1/items": RuntimeError("500"),
+            "/services/v2/songs": [_rec("s1")], "/songs/s1/tags": RuntimeError("500"),
+        })
+        mgr.sync_all()
+        assert mgr.get_last_sync()
+        assert mgr.db.sync_meta.docs["failed"]["plans"] == {"p1": "1"}
+        assert mgr.db.sync_meta.docs["failed"]["songs"] == ["s1"]
+        assert mgr.db.sync_meta.docs["last_attempt"]["failed_count"] == 2
+        # An incremental listing no longer returns them, so they are fetched by id
+        pco.listings = {"/service_types": [_TYPES[0]]}
+        pco.records = {"/service_types/1/plans/p1": _rec("p1"), "/songs/s1": _rec("s1")}
+        result = mgr.sync_all()
+        assert "errors" not in result and (result["plans"], result["songs"]) == (1, 1)
+        assert "p1" in mgr.db.plans.docs and "s1" in mgr.db.songs.docs
+        assert mgr.db.sync_meta.docs["last_attempt"]["failed_count"] == 0
+
+    def test_a_retried_record_pco_no_longer_has_is_dropped(self):
+        _, mgr = self._sync({}, sync_meta=[{"_id": "failed", "plans": {"p1": "1"}, "songs": ["s1"], "pro": ["s2"]}])
+        mgr.pco.listings["/songs/s2/attachments"] = _http_error(404)
+        assert "errors" not in mgr.sync_all()
+        assert mgr.db.sync_meta.docs["failed"] == {"_id": "failed", "plans": {}, "songs": [], "pro": []}
+
+    def test_a_listing_failure_still_holds_last_sync(self):
+        _, mgr = self._sync({"/services/v2/songs": _http_error(500)})
+        mgr.sync_all()
+        assert mgr.get_last_sync() is None
+        assert mgr.db.sync_meta.docs["last_attempt"]["errors"] == ["songs (HTTP 500)"]
+
+    def test_failed_pro_download_is_retried(self):
+        listings = {"/services/v2/songs": [_rec("s1")],
+                    "/songs/s1/attachments": [_rec("a1", filename="x.pro", updated_at="u1")]}
+        pco, mgr = self._sync(listings)
+        with patch("planning_center_mcp.sync.requests.get", side_effect=RuntimeError("signed-url")):
+            result = mgr.sync_all()
+        assert result["errors"] == ["pro lyrics for song s1: download failed"]
+        assert mgr.get_last_sync() and mgr.db.sync_meta.docs["failed"]["pro"] == ["s1"]
+        del pco.listings["/services/v2/songs"]
+        response = requests.Response()
+        response.status_code, response._content = 200, rb"{\rtf0\pard Joy}"
+        with patch("planning_center_mcp.sync.requests.get", return_value=response):
+            assert "errors" not in mgr.sync_all()
+        assert mgr.db.songs.docs["s1"]["pro_lyrics"]["text"] == "Joy"
+        assert mgr.db.sync_meta.docs["failed"]["pro"] == []
+
+    def test_a_file_pco_cannot_open_is_not_a_failure(self):
+        pco, mgr = self._sync({"/services/v2/songs": [_rec("s1")],
+                               "/songs/s1/attachments": [_rec("a1", filename="x.pro")]})
+        pco.post = MagicMock(side_effect=_http_error(422))
+        assert "errors" not in mgr.sync_all()
+        assert mgr.db.sync_meta.docs["failed"]["pro"] == []

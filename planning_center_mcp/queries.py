@@ -336,7 +336,13 @@ def service_types_list(db: Database) -> list[dict]:
 
 def sync_status(db: Database) -> dict:
     meta = db.sync_meta.find_one({"_id": "last_sync"})
-    return {"last_sync": meta["timestamp"] if meta else None}
+    attempt = db.sync_meta.find_one({"_id": "last_attempt"}) or {}
+    return {
+        "last_sync": meta["timestamp"] if meta else None,
+        "last_attempt": attempt.get("timestamp"),
+        "errors": attempt.get("errors", []),
+        "failed_count": attempt.get("failed_count", 0),
+    }
 
 
 def person_song_keys(db: Database, person_name: str,
