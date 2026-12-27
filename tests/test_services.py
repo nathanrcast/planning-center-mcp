@@ -386,16 +386,15 @@ class TestDeletePlanItem:
 class TestGetPersonFieldData:
     def test_merges_field_definitions(self):
         mock_pco = MagicMock()
-        mock_pco.get.return_value = {
-            "data": [
+        mock_pco.iterate.return_value = [{
+            "data":
                 {
                     "id": "fd1",
                     "attributes": {"value": "Large"},
                     "relationships": {
                         "field_definition": {"data": {"type": "FieldDefinition", "id": "def1"}}
                     },
-                }
-            ],
+                },
             "included": [
                 {
                     "id": "def1",
@@ -403,7 +402,7 @@ class TestGetPersonFieldData:
                     "attributes": {"name": "T-Shirt Size", "data_type": "select"},
                 }
             ],
-        }
+        }]
         tools = _register_and_get_tools(mock_pco)
         result = tools["get_person_field_data"](person_id="1")
         assert len(result) == 1
@@ -413,16 +412,10 @@ class TestGetPersonFieldData:
 
     def test_no_field_definitions(self):
         mock_pco = MagicMock()
-        mock_pco.get.return_value = {
-            "data": [
-                {
-                    "id": "fd2",
-                    "attributes": {"value": "Yes"},
-                    "relationships": {},
-                }
-            ],
+        mock_pco.iterate.return_value = [{
+            "data": {"id": "fd2", "attributes": {"value": "Yes"}, "relationships": {}},
             "included": [],
-        }
+        }]
         tools = _register_and_get_tools(mock_pco)
         result = tools["get_person_field_data"](person_id="2")
         assert len(result) == 1
@@ -558,3 +551,44 @@ class TestAssignTags:
         result = _register_and_get_tools(pco)["assign_tags_to_song"]("5", names)
         assert isinstance(result, str)
         pco.post.assert_not_called()
+
+
+def _paged_pco(rows):
+    """A real pypco client serving rows the way PCO pages them."""
+    pco = PCO(application_id="x", secret="y")
+
+    def request(method, url, params=None, **kwargs):
+        start, size = int(params.get("offset", 0)), int(params.get("per_page", 25))
+        response = requests.Response()
+        response.status_code = 200
+        response._content = json.dumps({
+            "data": rows[start:start + size],
+            "links": {"next": "more"} if start + size < len(rows) else {},
+            "meta": {"total_count": len(rows)},
+            "included": [],
+        }).encode()
+        return response
+
+    pco.session.request = request
+    return pco
+
+
+_ROWS = [{"id": str(i), "type": "Row", "attributes": {}} for i in range(130)]
+
+
+class TestPaging:
+    @pytest.mark.parametrize("tool, kwargs", [
+        ("get_service_types", {}),
+        ("get_plan_team_members", {"plan_id": "1"}),
+        ("get_arrangements", {"song_id": "1"}),
+        ("get_keys_for_arrangement", {"song_id": "1", "arrangement_id": "2"}),
+        ("get_person_field_data", {"person_id": "1"}),
+    ])
+    def test_returns_every_row(self, tool, kwargs):
+        assert len(_register_and_get_tools(_paged_pco(_ROWS))[tool](**kwargs)) == 130
+
+    def test_long_schedule_history_states_the_total(self):
+        result = _register_and_get_tools(_paged_pco(_ROWS))["get_song_schedules"]("1")
+        assert (len(result["data"]), result["total"], result["truncated"]) == (100, 130, True)
+        short = _register_and_get_tools(_paged_pco(_ROWS[:30]))["get_song_schedules"]("1")
+        assert len(short) == 30

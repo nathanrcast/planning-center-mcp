@@ -10,6 +10,7 @@ STRIP_ATTR_KEYS = {
     "created_at", "updated_at", "permissions", "html_details",
     "notes_count", "attachments_count", "plan_notes_count",
 }
+MAX_SCHEDULES = 100
 
 
 def slim_response(data):
@@ -83,8 +84,7 @@ def register_tools(mcp: object, pco: PCO):
     @_pco_error_handler
     def get_service_types() -> list:
         """List all service types."""
-        response = pco.get("/services/v2/service_types")
-        return slim_response(response["data"])
+        return slim_response(_all_rows(pco, "/services/v2/service_types"))
 
     @mcp.tool
     @_pco_error_handler
@@ -118,8 +118,7 @@ def register_tools(mcp: object, pco: PCO):
     def get_plan_team_members(plan_id: str) -> list:
         """Get volunteers assigned to a plan."""
         plan_id = _require_id("plan_id", plan_id)
-        response = pco.get(f"/services/v2/plans/{plan_id}/team_members")
-        return slim_response(response["data"])
+        return slim_response(_all_rows(pco, f"/services/v2/plans/{plan_id}/team_members"))
 
     @mcp.tool
     @_pco_error_handler
@@ -282,14 +281,17 @@ def register_tools(mcp: object, pco: PCO):
 
     @mcp.tool
     @_pco_error_handler
-    def get_song_schedules(song_id: str) -> list:
-        """Schedule history for a song — when and how often it was used."""
+    def get_song_schedules(song_id: str) -> list | dict:
+        """Schedule history for a song — when and how often it was used, newest first.
+        A history longer than 100 returns the newest 100 under 'data', with the total."""
         song_id = _require_id("song_id", song_id)
-        response = pco.get(
-            f"/services/v2/songs/{song_id}/song_schedules",
-            order="-plan_sort_date",
+        rows = _all_rows(
+            pco, f"/services/v2/songs/{song_id}/song_schedules", order="-plan_sort_date"
         )
-        return slim_response(response["data"])
+        schedules = slim_response(rows[:MAX_SCHEDULES])
+        if len(rows) > MAX_SCHEDULES:
+            return {"data": schedules, "total": len(rows), "truncated": True}
+        return schedules
 
     @mcp.tool
     @_pco_error_handler
@@ -302,8 +304,7 @@ def register_tools(mcp: object, pco: PCO):
                 f"/services/v2/songs/{song_id}/arrangements/{arrangement_id}"
             )
             return slim_response(response["data"])
-        response = pco.get(f"/services/v2/songs/{song_id}/arrangements")
-        return slim_response(response["data"])
+        return slim_response(_all_rows(pco, f"/services/v2/songs/{song_id}/arrangements"))
 
     @mcp.tool
     @_pco_error_handler
@@ -311,10 +312,9 @@ def register_tools(mcp: object, pco: PCO):
         """Available keys for an arrangement."""
         song_id = _require_id("song_id", song_id)
         arrangement_id = _require_id("arrangement_id", arrangement_id)
-        response = pco.get(
-            f"/services/v2/songs/{song_id}/arrangements/{arrangement_id}/keys"
-        )
-        return slim_response(response["data"])
+        return slim_response(_all_rows(
+            pco, f"/services/v2/songs/{song_id}/arrangements/{arrangement_id}/keys"
+        ))
 
     @mcp.tool
     @_pco_error_handler
@@ -701,16 +701,14 @@ def register_tools(mcp: object, pco: PCO):
     def get_person_field_data(person_id: str) -> list:
         """Get custom field data for a person (e.g. spiritual gifts, t-shirt size)."""
         person_id = _require_id("person_id", person_id)
-        response = pco.get(
-            f"/people/v2/people/{person_id}/field_data",
-            include="field_definition",
-        )
-        included = {
-            item["id"]: item["attributes"]
-            for item in response.get("included", [])
-        }
         results = []
-        for item in response["data"]:
+        for row in pco.iterate(
+            f"/people/v2/people/{person_id}/field_data",
+            per_page=100,
+            include="field_definition",
+        ):
+            item = row["data"]
+            included = {inc["id"]: inc["attributes"] for inc in row["included"]}
             entry = slim_response(item)
             fd_data = (
                 item.get("relationships", {})
