@@ -397,6 +397,21 @@ class TestRetries:
         assert mgr.db.sync_meta.docs["failed"] == {
             "_id": "failed", "types": {}, "plans": {}, "songs": [], "pro": []}
 
+    def test_a_failing_type_keeps_its_own_since_and_lets_last_sync_advance(self):
+        plan = _rec("p1", updated_at="2025-06-01")
+        pco, mgr = self._sync({"/service_types/1/teams": _http_error(403), "/service_types/1/plans": [plan]},
+                              service_types=[{"_id": "1", "name": "Type 1"}],
+                              sync_meta=[{"_id": "last_sync", "timestamp": "2025-01-01"}])
+        for _ in range(2):
+            result = mgr.sync_all()
+        assert result["errors"][0].startswith("plans (service type 1): ")
+        assert mgr.get_last_sync() > "2025-06-01"
+        assert mgr.db.sync_meta.docs["failed"]["types"] == {"1": "2025-01-01"}
+        del pco.listings["/service_types/1/teams"]
+        assert "errors" not in mgr.sync_all()
+        assert set(mgr.db.plans.docs) == {"p1"}
+        assert mgr.db.sync_meta.docs["failed"]["types"] == {}
+
     def test_a_listing_failure_still_holds_last_sync(self):
         _, mgr = self._sync({"/services/v2/songs": _http_error(500)})
         mgr.sync_all()

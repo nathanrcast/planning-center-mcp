@@ -36,7 +36,7 @@ class _Run:
         self.types = dict(owed.get("types") or {})
         self.errors = []
         self.summary = []  # stored where any signed-in user can read it, so no exception text
-        self.blocked = False  # a listing failed, so last_sync must not move
+        self.blocked = False  # a whole phase failed, so last_sync must not move
 
     def error(self, what: str, detail, blocking: bool = False) -> None:
         status = _status(detail)
@@ -72,7 +72,7 @@ class SyncManager:
             ("songs", lambda: self._sync_songs(run, since=last_sync)),
             # People come from plans, so a bad song or .pro file does not hold back the cleanup
             ("people", lambda: self._sync_people(
-                prune=last_sync is None and not run.blocked and not run.plans)),
+                prune=last_sync is None and not (run.blocked or run.types or run.plans))),
         ]:
             try:
                 stats[phase] = fn()
@@ -165,7 +165,9 @@ class SyncManager:
                     self._delete_gone(self.db.plans, {"service_type_id": st_id}, seen, "/services/v2/plans/")
             except Exception as e:
                 log.exception("Plan sync failed for service type %s", st_id)
-                run.error(f"plans (service type {st_id})", e, blocking=True)
+                # The type keeps its own bound, so one broken type does not hold back last_sync
+                run.types[st_id] = type_since
+                run.error(f"plans (service type {st_id})", e)
             listed.update(seen)
         return count + self._retry_plans(run, service_types, listed)
 
