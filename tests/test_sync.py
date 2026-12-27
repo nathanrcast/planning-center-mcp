@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 from planning_center_mcp.sync import SyncManager
 
@@ -190,3 +191,14 @@ class TestPeople:
         mgr.db.plans.find.return_value = [{"team_members": [{"person_id": "77", "name": "Ann"}]}]
         mgr.sync_all(full=True)
         mgr.db.people.delete_many.assert_not_called()
+
+
+class TestProDownload:
+    def test_error_response_keeps_the_stored_lyrics(self):
+        mgr = _manager({"/songs/s1/attachments": [_rec("a1", filename="x.pro", updated_at="new")]})
+        stored = {"text": "Amazing grace", "attachment_id": "a1", "updated_at": "old"}
+        mgr.db.songs.find_one.return_value = {"pro_lyrics": stored}
+        response = requests.Response()
+        response.status_code, response._content = 403, b"<Error>AccessDenied</Error>"
+        with patch("planning_center_mcp.sync.requests.get", return_value=response):
+            assert mgr._fetch_pro_lyrics("s1") == stored

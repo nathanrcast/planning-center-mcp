@@ -246,8 +246,9 @@ class SyncManager:
         try:
             opened = self.pco.post(f"/services/v2/attachments/{attachment_id}/open")
             url = opened["data"]["attributes"]["attachment_url"]
-            data = requests.get(url, timeout=60).content
-            text = lyrics_from_pro(data)
+            download = requests.get(url, timeout=60)
+            download.raise_for_status()
+            text = lyrics_from_pro(download.content)
         except Exception as exc:
             log.warning("ProPresenter lyrics unavailable for song %s: %s", song_id, exc)
             return stored
