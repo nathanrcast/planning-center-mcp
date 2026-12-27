@@ -257,7 +257,7 @@ agent.py  ─ Ollama (tool-calling loop) ─ dispatches to any registered tool
 - **Direct tools** (`services.py`): Hit the PCO API live. No cache needed.
 - **Report tools** (`reports.py`): Query local MongoDB for aggregated data. Run `sync_pco_data` to refresh.
 - **Lyrics**: sync stores each arrangement's lyrics from PCO, and the slide text of the song's ProPresenter `.pro` attachment (`propresenter.py` reads the RTF blocks inside the protobuf). `search_lyrics_report` covers both and says which matched. A `.pro` is re-downloaded only when PCO reports it changed.
-- **Sync** (`sync.py`): Incremental by default — only fetches records updated since the last sync. A failure is listed under `errors` and the rest carries on. A plan, song or `.pro` download that failed is retried on every sync; the last-sync time is held back only when a whole listing fails. Deleted plans and songs are removed by a full sync; a service type PCO stops listing is no longer synced but keeps its history.
+- **Sync** (`sync.py`): Incremental by default — only fetches records updated since the last sync. A failure is listed under `errors` and the rest carries on. A plan, song or `.pro` download that failed is retried on every sync, and a service type whose plans could not be listed catches up from where it stopped. The last-sync time is held back only when the service type or song listing itself fails. Deleted plans and songs are removed by a full sync; a service type PCO stops listing is no longer synced but keeps its history.
 - **Agent** (`agent.py`): Accepts a natural language question, builds an Ollama tool-calling loop over 30 curated read-only tools, and returns a plain-text answer.
 - **AI features** (`llm.py`): Optional. Enables AI-generated summaries via Ollama.
 
