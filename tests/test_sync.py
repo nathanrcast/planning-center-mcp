@@ -14,6 +14,7 @@ def _make_sync_manager():
     db = MagicMock()
     db.sync_meta.find_one.return_value = None
     pco = MagicMock()
+    pco.get.return_value = {}
     pco.iterate.return_value = iter([])
     return SyncManager(db, pco)
 
@@ -108,6 +109,7 @@ def _manager(listings, service_types=("1", "2"), last_sync=None):
         return iter(value)
 
     pco.iterate.side_effect = iterate
+    pco.get.return_value = {}
     return SyncManager(db, pco)
 
 
@@ -216,6 +218,8 @@ class _Pco:
         return iter(rows)
 
     def get(self, url, **kwargs):
+        if "per_page" in kwargs:  # the count request that precedes a listing
+            return {"meta": {"total_count": len(list(_Pco.iterate(self, url, **kwargs)))}}
         record = self._lookup(self.records, url)
         if record is None:
             raise _http_error(404)
@@ -240,7 +244,7 @@ class TestPruning:
     }
     # Unlisted: "gone" answers 404, "skipped" is still there, "flaky" cannot be checked
     RECORDS = {
-        "/plans/skipped": _rec("skipped"), "/songs/skipped": _rec("skipped"),
+        "/plans/skipped": _rec("skipped", title="Edited"), "/songs/skipped": _rec("skipped", author="Edited"),
         "/plans/flaky": _http_error(500), "/songs/flaky": _http_error(500),
     }
 
@@ -256,6 +260,9 @@ class TestPruning:
         mgr.sync_all(full=True)
         assert set(mgr.db.plans.docs) == {"p1", "skipped", "flaky"}
         assert set(mgr.db.songs.docs) == {"s1", "skipped", "flaky"}
+        # Still there, so the paging skipped it: it is refreshed
+        assert mgr.db.plans.docs["skipped"]["title"] == "Edited"
+        assert mgr.db.songs.docs["skipped"]["author"] == "Edited"
 
     def test_incremental_sync_deletes_nothing(self):
         mgr = self._mgr(self.LISTINGS, sync_meta=[{"_id": "last_sync", "timestamp": "2026-01-01"}])
@@ -279,6 +286,30 @@ class TestPlanIsolation:
         result = mgr.sync_all(full=True)
         assert result["errors"] == ["plan bad: 500"]
         assert result["plans"] == 1 and set(mgr.db.plans.docs) == {"gone", "p2"}
+
+
+class TestShortListing:
+    @pytest.mark.parametrize("suffix, collection", [
+        ("/services/v2/songs", "songs"), ("/service_types/1/plans", "plans")])
+    @pytest.mark.parametrize("skips, listings", [(0, 1), (1, 2), (2, 2)])
+    def test_rows_skipped_by_paging_are_listed_again_once(self, suffix, collection, skips, listings):
+        class Skipping(_Pco):
+            listed = 0
+
+            def iterate(self, url, **kwargs):
+                rows = list(super().iterate(url, **kwargs))
+                if url.endswith(suffix):
+                    self.listed += 1
+                    if self.listed <= skips:
+                        rows = rows[1:]
+                return iter(rows)
+
+        pco = Skipping({"/service_types": [_TYPES[0]], suffix: [_rec("new"), _rec("other")]})
+        mgr = _memory_sync(pco)
+        mgr.sync_all()
+        assert pco.listed == listings
+        expected = {"other"} if skips == 2 else {"new", "other"}
+        assert set(getattr(mgr.db, collection).docs) == expected
 
 
 class TestPeople:

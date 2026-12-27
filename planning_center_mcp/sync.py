@@ -3,6 +3,7 @@ import re
 import threading
 import time
 from datetime import datetime, timezone
+from functools import partial
 
 import requests
 from pymongo.database import Database
@@ -152,17 +153,19 @@ class SyncManager:
                 if type_since:
                     params["filter"] = "updated_after"
                     params["updated_after"] = type_since
-                for plan in self.pco.iterate(
-                    f"/services/v2/service_types/{st_id}/plans", **params
-                ):
-                    seen.append(plan["data"]["id"])
-                    if self._try_plan(run, st, seen[-1], plan["data"], teams_map):
+                for plan in self._listing(f"/services/v2/service_types/{st_id}/plans", **params):
+                    seen.append(plan["id"])
+                    if self._try_plan(run, st, plan["id"], plan, teams_map):
                         count += 1
                     else:
                         failed += 1
                 run.types.pop(st_id, None)
                 if since is None and seen and not failed:
-                    self._delete_gone(self.db.plans, {"service_type_id": st_id}, seen, "/services/v2/plans/")
+                    found = self._reconcile(
+                        self.db.plans, {"service_type_id": st_id}, seen, "/services/v2/plans/",
+                        lambda plan_id, plan: self._try_plan(run, st, plan_id, plan, teams_map))
+                    seen.extend(found)
+                    count += sum(found.values())
             except Exception as e:
                 log.exception("Plan sync failed for service type %s", st_id)
                 # The type keeps its own bound, so one broken type does not hold back last_sync
@@ -222,19 +225,40 @@ class SyncManager:
             upsert=True,
         )
 
-    def _delete_gone(self, collection, scope: dict, seen: list, url: str) -> None:
-        """Delete cached records a listing did not return and PCO confirms are gone.
+    def _listing(self, url: str, **params):
+        """Each row of a collection once, listing it again if fewer came back than PCO counted.
 
-        Offset paging skips a live record when an earlier one is removed mid-listing.
+        Offset paging skips a row when an earlier one is removed mid-listing.
         """
+        meta = (self.pco.get(url, per_page=1, **params) or {}).get("meta") or {}
+        total = meta.get("total_count") or 0
+        seen = set()
+        for _ in range(2):
+            for row in self.pco.iterate(url, **params):
+                if row["data"]["id"] not in seen:
+                    seen.add(row["data"]["id"])
+                    yield row["data"]
+            if len(seen) >= total:
+                return
+
+    def _reconcile(self, collection, scope: dict, seen: list, url: str, store) -> dict:
+        """Settle the cached records a full listing did not return.
+
+        Those PCO answers 404 for are deleted. The rest were skipped by the paging
+        and are stored; returns {id: whether storing worked}.
+        """
+        found = {}
         for doc in list(collection.find({**scope, "_id": {"$nin": seen}}, {"_id": 1})):
             try:
-                self.pco.get(url + doc["_id"])
+                record = self.pco.get(url + doc["_id"])["data"]
             except Exception as e:
                 if _status(e) == 404:
                     collection.delete_many({"_id": doc["_id"]})
                 else:
                     log.warning("Keeping %s, could not confirm it is gone: %s", url + doc["_id"], e)
+                continue
+            found[doc["_id"]] = store(doc["_id"], record)
+        return found
 
     def _fetch_plan_items(self, plan_id: str) -> list:
         items = []
@@ -278,13 +302,17 @@ class SyncManager:
         if since:
             params["filter"] = "updated_after"
             params["updated_after"] = since
-        for song in self.pco.iterate("/services/v2/songs", **params):
-            seen.append(song["data"]["id"])
-            if not self._try_song(run, seen[-1], song["data"]):
+        for song in self._listing("/services/v2/songs", **params):
+            seen.append(song["id"])
+            if not self._try_song(run, song["id"], song):
                 failed += 1
+        count = len(seen) - failed
         if since is None and seen and not failed:
-            self._delete_gone(self.db.songs, {}, seen, "/services/v2/songs/")
-        return len(seen) - failed + self._retry_songs(run, set(seen))
+            found = self._reconcile(self.db.songs, {}, seen, "/services/v2/songs/",
+                                    partial(self._try_song, run))
+            seen.extend(found)
+            count += sum(found.values())
+        return count + self._retry_songs(run, set(seen))
 
     def _try_song(self, run: _Run, song_id: str, song: dict) -> bool:
         try:
