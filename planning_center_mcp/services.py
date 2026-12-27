@@ -251,7 +251,7 @@ def register_tools(mcp: object, pco: PCO):
         offset = (page - 1) * per_page
         response = pco.get(
             "/services/v2/songs",
-            where={"hidden": "false"},
+            **{"where[hidden]": "false"},
             per_page=per_page,
             offset=offset,
         )
@@ -271,7 +271,7 @@ def register_tools(mcp: object, pco: PCO):
             response = pco.get(f"/services/v2/songs/{song_id}")
             return slim_response(response["data"])
         if title:
-            response = pco.get("/services/v2/songs", where={"title": title})
+            response = pco.get("/services/v2/songs", **{"where[title]": title})
             return slim_response(response["data"])
         return {"error": "Provide song_id or title."}
 

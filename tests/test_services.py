@@ -1,4 +1,10 @@
+import json
 from unittest.mock import MagicMock
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+import requests
+from pypco import PCO
 
 from planning_center_mcp.services import slim_response, _pco_error_handler, register_tools
 
@@ -496,3 +502,29 @@ class TestIdValidation:
                 result = tools[tool](**kwargs)
                 assert isinstance(result, dict) and "error" in result, (tool, key, bad)
                 _assert_no_http(pco)
+
+
+def _wire_pco(body):
+    """A real pypco client whose HTTP layer records each request and answers with body."""
+    pco = PCO(application_id="x", secret="y")
+    sent = []
+
+    def request(method, url, **kwargs):
+        sent.append(requests.Request(method, url, params=kwargs.get("params")).prepare().url)
+        response = requests.Response()
+        response.status_code, response._content = 200, json.dumps(body).encode()
+        return response
+
+    pco.session.request = request
+    return pco, sent
+
+
+class TestWhereFilters:
+    @pytest.mark.parametrize("tool, kwargs, expected", [
+        ("get_song", {"title": "Holy"}, {"where[title]": ["Holy"]}),
+        ("get_songs", {}, {"where[hidden]": ["false"], "per_page": ["100"], "offset": ["0"]}),
+    ])
+    def test_query_string(self, tool, kwargs, expected):
+        pco, sent = _wire_pco({"data": []})
+        _register_and_get_tools(pco)[tool](**kwargs)
+        assert parse_qs(urlsplit(sent[0]).query) == expected
