@@ -280,9 +280,15 @@ class SyncManager:
             url = opened["data"]["attributes"]["attachment_url"]
             download = requests.get(url, timeout=60)
             download.raise_for_status()
+            # A login page or an empty body can arrive with a 200
+            if b"{\\rtf" not in download.content:
+                raise ValueError("response is not a ProPresenter file")
             text = lyrics_from_pro(download.content)
         except Exception as exc:
             log.warning("ProPresenter lyrics unavailable for song %s: %s", song_id, exc)
+            return stored
+        if not text and stored and stored.get("text"):
+            log.warning("ProPresenter file for song %s has no text; keeping the stored lyrics", song_id)
             return stored
 
         return {

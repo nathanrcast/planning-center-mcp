@@ -290,6 +290,17 @@ class TestProDownload:
             assert mgr._fetch_pro_lyrics("s1") == stored
 
 
+    @pytest.mark.parametrize("body", [b"", b"<html>login</html>", rb"{\rtf0\pard }"])
+    def test_a_200_without_lyrics_keeps_the_stored_lyrics(self, body):
+        mgr = _manager({"/songs/s1/attachments": [_rec("a1", filename="x.pro", updated_at="new")]})
+        stored = {"text": "Amazing grace", "attachment_id": "a1", "updated_at": "old"}
+        mgr.db.songs.find_one.return_value = {"pro_lyrics": stored}
+        response = requests.Response()
+        response.status_code, response._content = 200, body
+        with patch("planning_center_mcp.sync.requests.get", return_value=response):
+            assert mgr._fetch_pro_lyrics("s1") == stored
+
+
 class TestSongIsolation:
     def test_one_bad_song_is_recorded_and_the_rest_are_synced(self):
         mgr = _manager({
