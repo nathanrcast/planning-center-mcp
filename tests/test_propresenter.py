@@ -61,3 +61,6 @@ class TestLyricsFromPro:
 
     def test_backslash_newline_breaks_the_line(self):
         assert lyrics_from_pro(_pro(b"Amazing grace\\\nhow sweet")) == "Amazing grace\nhow sweet"
+
+    def test_keeps_an_accented_letter_that_is_not_the_fallback(self):
+        assert lyrics_from_pro(_pro(rb"l\u8217 \'e9glise caf\u233 \'e9")) == "l\u2019\u00e9glise caf\u00e9"

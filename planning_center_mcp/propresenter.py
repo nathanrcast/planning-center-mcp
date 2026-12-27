@@ -94,10 +94,14 @@ def _rtf_to_text(rtf: bytes) -> str:
     text = _drop_groups(rtf.decode("latin-1"))
     out = []
     # \ucN is how many fallback characters follow each \u, scoped to its group
-    uc_stack, uc, skip = [], 1, 0
+    uc_stack, uc, skip, unicode_char = [], 1, 0, ""
     for hex_byte, word, arg, symbol, brace, char in _TOKEN.findall(text):
         if skip:
-            if hex_byte or char == "?":
+            fallback = char == "?"
+            if hex_byte:
+                # With one fallback, a different character is real text that follows
+                fallback = uc != 1 or bytes.fromhex(hex_byte).decode("cp1252", "ignore") in ("?", unicode_char)
+            if fallback:
                 skip -= 1
                 continue
             skip = 0
@@ -108,7 +112,8 @@ def _rtf_to_text(rtf: bytes) -> str:
         elif hex_byte:
             out.append(bytes.fromhex(hex_byte).decode("cp1252", "ignore"))
         elif word == "u" and arg:
-            out.append(chr(int(arg) % 65536))
+            unicode_char = chr(int(arg) % 65536)
+            out.append(unicode_char)
             skip = uc
         elif word == "uc" and arg:
             uc = max(int(arg), 0)
