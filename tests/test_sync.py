@@ -202,3 +202,16 @@ class TestProDownload:
         response.status_code, response._content = 403, b"<Error>AccessDenied</Error>"
         with patch("planning_center_mcp.sync.requests.get", return_value=response):
             assert mgr._fetch_pro_lyrics("s1") == stored
+
+
+class TestSongIsolation:
+    def test_one_bad_song_is_recorded_and_the_rest_are_synced(self):
+        mgr = _manager({
+            "/services/v2/songs": [_rec("s1"), _rec("s2")],
+            "/songs/s1/arrangements": RuntimeError("bad song"),
+        })
+        result = mgr.sync_all(full=True)
+        assert result["songs"] == 1
+        assert result["errors"] == ["song s1: bad song"]
+        assert mgr.db.songs.update_one.call_args.args[0] == {"_id": "s2"}
+        mgr.db.songs.delete_many.assert_not_called()

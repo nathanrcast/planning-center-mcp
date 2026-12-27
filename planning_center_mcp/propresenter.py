@@ -8,16 +8,30 @@ ProPresenter schema, which Renewed Vision does not publish.
 import re
 
 # Bumped whenever extraction changes, so a sync re-reads files it already stored.
-PARSER_VERSION = 2
+PARSER_VERSION = 3
 
 _RTF_START = b"{\\rtf"
 _SKIPPED_GROUP = re.compile(
     r"\\(?:\*|fonttbl|colortbl|stylesheet|listtable|listoverridetable|info|pntext)"
 )
-_UNICODE_ESCAPE = re.compile(r"\\u(-?\d+)\s?\??")
-_HEX_ESCAPE = re.compile(r"\\'([0-9a-fA-F]{2})")
-_LINE_BREAK = re.compile(r"\\(?:par|line)(?![a-zA-Z])")
-_CONTROL_WORD = re.compile(r"\\[a-zA-Z]+-?\d*\s?")
+_TOKEN = re.compile(
+    r"\\'([0-9a-fA-F]{2})"            # hex byte
+    r"|\\([a-zA-Z]+)(-?\d+)?\s?"      # control word, its argument and delimiter
+    r"|\\(\r\n|[\s\S])"               # control symbol
+    r"|([{}])"
+    r"|([^\\{}])"
+)
+_WORDS = {
+    "par": "\n", "line": "\n", "tab": "\t",
+    "lquote": "\u2018", "rquote": "\u2019",
+    "ldblquote": "\u201c", "rdblquote": "\u201d",
+    "emdash": "\u2014", "endash": "\u2013",
+}
+# A backslash before a line ending is how Cocoa RTF writes a line break
+_SYMBOLS = {
+    "\\": "\\", "{": "{", "}": "}", "~": " ", "_": "-",
+    "\n": "\n", "\r": "\n", "\r\n": "\n",
+}
 
 
 def _rtf_blocks(data: bytes) -> list[bytes]:
@@ -77,15 +91,35 @@ def _drop_groups(text: str) -> str:
 
 
 def _rtf_to_text(rtf: bytes) -> str:
-    text = rtf.decode("latin-1")
-    text = _drop_groups(text)
-    text = _UNICODE_ESCAPE.sub(lambda m: chr(int(m.group(1)) % 65536), text)
-    text = _LINE_BREAK.sub("\n", text)
-    text = _HEX_ESCAPE.sub(
-        lambda m: bytes.fromhex(m.group(1)).decode("cp1252", "ignore"), text
-    )
-    text = _CONTROL_WORD.sub("", text)
-    text = text.replace("{", "").replace("}", "")
+    text = _drop_groups(rtf.decode("latin-1"))
+    out = []
+    # \ucN is how many fallback characters follow each \u, scoped to its group
+    uc_stack, uc, skip = [], 1, 0
+    for hex_byte, word, arg, symbol, brace, char in _TOKEN.findall(text):
+        if skip:
+            if hex_byte or char == "?":
+                skip -= 1
+                continue
+            skip = 0
+        if brace == "{":
+            uc_stack.append(uc)
+        elif brace == "}":
+            uc = uc_stack.pop() if uc_stack else uc
+        elif hex_byte:
+            out.append(bytes.fromhex(hex_byte).decode("cp1252", "ignore"))
+        elif word == "u" and arg:
+            out.append(chr(int(arg) % 65536))
+            skip = uc
+        elif word == "uc" and arg:
+            uc = max(int(arg), 0)
+        elif word:
+            out.append(_WORDS.get(word, ""))
+        elif symbol:
+            out.append(_SYMBOLS.get(symbol, ""))
+        else:
+            out.append(char)
+    # Characters outside the BMP arrive as two \u surrogates, which BSON rejects
+    text = "".join(out).encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
     return "\n".join(line.strip() for line in text.splitlines() if line.strip())
 
 

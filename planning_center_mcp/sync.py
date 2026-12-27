@@ -36,7 +36,7 @@ class SyncManager:
         for phase, fn in [
             ("service_types", self._sync_service_types),
             ("plans", lambda: self._sync_plans(errors, since=last_sync)),
-            ("songs", lambda: self._sync_songs(since=last_sync)),
+            ("songs", lambda: self._sync_songs(errors, since=last_sync)),
             ("people", lambda: self._sync_people(prune=last_sync is None and not errors)),
         ]:
             try:
@@ -167,43 +167,49 @@ class SyncManager:
             })
         return members
 
-    def _sync_songs(self, since: str | None = None) -> int:
+    def _sync_songs(self, errors: list, since: str | None = None) -> int:
         seen = []
+        failed = 0
         params = {}
         if since:
             params["filter"] = "updated_after"
             params["updated_after"] = since
         for song in self.pco.iterate("/services/v2/songs", **params):
             song_id = song["data"]["id"]
-            attrs = song["data"]["attributes"]
-
-            arrangements = self._fetch_song_arrangements(song_id)
-            schedules = self._fetch_song_schedules(song_id)
-            tags = self._fetch_song_tags(song_id)
-            pro_lyrics = self._fetch_pro_lyrics(song_id)
-
-            self.db.songs.update_one(
-                {"_id": song_id},
-                {"$set": {
-                    "title": attrs.get("title"),
-                    "author": attrs.get("author"),
-                    "ccli_number": attrs.get("ccli_number"),
-                    "copyright": attrs.get("copyright"),
-                    "created_at": attrs.get("created_at"),
-                    "updated_at": attrs.get("updated_at"),
-                    "last_scheduled_at": attrs.get("last_scheduled_at"),
-                    "arrangements": arrangements,
-                    "schedules": schedules,
-                    "tags": tags,
-                    "pro_lyrics": pro_lyrics,
-                    "raw_attributes": attrs,
-                }},
-                upsert=True,
-            )
             seen.append(song_id)
-        if since is None and seen:
+            try:
+                attrs = song["data"]["attributes"]
+
+                arrangements = self._fetch_song_arrangements(song_id)
+                schedules = self._fetch_song_schedules(song_id)
+                tags = self._fetch_song_tags(song_id)
+                pro_lyrics = self._fetch_pro_lyrics(song_id)
+
+                self.db.songs.update_one(
+                    {"_id": song_id},
+                    {"$set": {
+                        "title": attrs.get("title"),
+                        "author": attrs.get("author"),
+                        "ccli_number": attrs.get("ccli_number"),
+                        "copyright": attrs.get("copyright"),
+                        "created_at": attrs.get("created_at"),
+                        "updated_at": attrs.get("updated_at"),
+                        "last_scheduled_at": attrs.get("last_scheduled_at"),
+                        "arrangements": arrangements,
+                        "schedules": schedules,
+                        "tags": tags,
+                        "pro_lyrics": pro_lyrics,
+                        "raw_attributes": attrs,
+                    }},
+                    upsert=True,
+                )
+            except Exception as e:
+                log.exception("Sync failed for song %s", song_id)
+                errors.append(f"song {song_id}: {e}")
+                failed += 1
+        if since is None and seen and not failed:
             self.db.songs.delete_many({"_id": {"$nin": seen}})
-        return len(seen)
+        return len(seen) - failed
 
     def _fetch_song_arrangements(self, song_id: str) -> list:
         arrangements = []

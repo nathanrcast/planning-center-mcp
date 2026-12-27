@@ -1,3 +1,5 @@
+import bson
+
 from planning_center_mcp.propresenter import lyrics_from_pro
 
 RTF_HEAD = (
@@ -42,3 +44,20 @@ class TestLyricsFromPro:
 
     def test_file_without_rtf_yields_empty_string(self):
         assert lyrics_from_pro(b"\n&\x08\x02no rtf here") == ""
+
+    def test_joins_surrogate_pairs_so_the_text_encodes(self):
+        text = lyrics_from_pro(_pro(rb"joy \u-10179?\u-8704? now"))
+        assert text == "joy \U0001f600 now"
+        bson.encode({"text": text})
+
+    def test_maps_character_words(self):
+        text = lyrics_from_pro(_pro(rb"\ldblquote don\rquote t\rdblquote\tab \lquote a\emdash b\endash c"))
+        assert text == "\u201cdon\u2019t\u201d\t\u2018a\u2014b\u2013c"
+
+    def test_drops_the_fallback_after_a_unicode_escape(self):
+        assert lyrics_from_pro(_pro(rb"don\u8217\'92t why\u233 ?")) == "don\u2019t why\u00e9"
+        assert lyrics_from_pro(_pro(rb"\uc0 caf\u233 ?")) == "caf\u00e9?"
+        assert lyrics_from_pro(_pro(rb"{\uc2 \u8217\'81\'66}s \u8217\'92s")) == "\u2019s \u2019s"
+
+    def test_backslash_newline_breaks_the_line(self):
+        assert lyrics_from_pro(_pro(b"Amazing grace\\\nhow sweet")) == "Amazing grace\nhow sweet"
