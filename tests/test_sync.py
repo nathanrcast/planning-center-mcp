@@ -94,6 +94,7 @@ def _manager(listings, service_types=("1", "2"), last_sync=None):
     db, pco = MagicMock(), MagicMock()
     db.sync_meta.find_one.return_value = {"timestamp": last_sync} if last_sync else None
     db.service_types.find.return_value = [{"_id": i, "name": f"Type {i}"} for i in service_types]
+    db.service_types.find_one.return_value = {}
     db.songs.find_one.return_value = None
     db.plans.find.return_value = []
 
@@ -137,6 +138,21 @@ class TestServiceTypes:
         mgr.sync_all()
         assert mgr.db.service_types.docs["2"]["inactive"] is False
         assert set(mgr.db.plans.docs) == {"history", "new"}
+
+    def test_a_new_or_returning_type_gets_all_its_plans(self):
+        old = _rec("old", updated_at="2020-01-01")
+        pco = _Pco({"/service_types": _TYPES, "/service_types/2/plans": [old]})
+        mgr = _memory_sync(
+            pco, service_types=[{"_id": "2", "name": "Type 2", "inactive": True}],
+            sync_meta=[{"_id": "last_sync", "timestamp": "2025-01-01"}])
+        pco.listings["/service_types/1/plans"] = [_rec("first", updated_at="2020-01-01")]
+        assert mgr.sync_all()["mode"] == "incremental"
+        assert set(mgr.db.plans.docs) == {"first", "old"}
+        assert mgr.db.sync_meta.docs["failed"]["types"] == {}
+        # Once fetched, the type goes back to incremental
+        mgr.db.plans.docs.clear()
+        mgr.sync_all()
+        assert mgr.db.plans.docs == {}
 
     @pytest.mark.parametrize("listing", [[], RuntimeError("boom")])
     def test_types_stay_active_after_an_empty_or_failed_listing(self, listing):
@@ -193,7 +209,11 @@ class _Pco:
         return value
 
     def iterate(self, url, **kwargs):
-        return iter(self._lookup(self.listings, url) or [])
+        rows = self._lookup(self.listings, url) or []
+        since = kwargs.get("updated_after")
+        if since:
+            rows = [r for r in rows if r["data"]["attributes"].get("updated_at", "") > since]
+        return iter(rows)
 
     def get(self, url, **kwargs):
         record = self._lookup(self.records, url)
@@ -374,7 +394,8 @@ class TestRetries:
         _, mgr = self._sync({}, sync_meta=[{"_id": "failed", "plans": {"p1": "1"}, "songs": ["s1"], "pro": ["s2"]}])
         mgr.pco.listings["/songs/s2/attachments"] = _http_error(404)
         assert "errors" not in mgr.sync_all()
-        assert mgr.db.sync_meta.docs["failed"] == {"_id": "failed", "plans": {}, "songs": [], "pro": []}
+        assert mgr.db.sync_meta.docs["failed"] == {
+            "_id": "failed", "types": {}, "plans": {}, "songs": [], "pro": []}
 
     def test_a_listing_failure_still_holds_last_sync(self):
         _, mgr = self._sync({"/services/v2/songs": _http_error(500)})

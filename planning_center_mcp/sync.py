@@ -20,6 +20,11 @@ def _status(exc: Exception) -> int | None:
     return getattr(exc, "status_code", None)
 
 
+def _earliest(a: str | None, b: str | None) -> str | None:
+    """The older of two updated_after bounds, where None means everything."""
+    return None if a is None or b is None else min(a, b)
+
+
 class _Run:
     """One sync's failures: what to report, and which records are still owed a retry."""
 
@@ -27,6 +32,8 @@ class _Run:
         self.plans = dict(owed.get("plans") or {})  # plan id -> service type id
         self.songs = set(owed.get("songs") or [])
         self.pro = set(owed.get("pro") or [])  # ids of songs whose .pro could not be read
+        # service type id -> updated_after its plan listing still needs
+        self.types = dict(owed.get("types") or {})
         self.errors = []
         self.summary = []  # stored where any signed-in user can read it, so no exception text
         self.blocked = False  # a listing failed, so last_sync must not move
@@ -60,7 +67,7 @@ class SyncManager:
         stats = {"mode": "full" if last_sync is None else "incremental"}
         run = _Run(self.db.sync_meta.find_one({"_id": "failed"}) or {})
         for phase, fn in [
-            ("service_types", self._sync_service_types),
+            ("service_types", lambda: self._sync_service_types(run)),
             ("plans", lambda: self._sync_plans(run, since=last_sync)),
             ("songs", lambda: self._sync_songs(run, since=last_sync)),
             # People come from plans, so a bad song or .pro file does not hold back the cleanup
@@ -81,20 +88,30 @@ class SyncManager:
 
     def _record(self, run: _Run, started_at: str) -> None:
         # The retry list is saved first, so last_sync never moves past a record it would lose
-        self._save_meta("failed", plans=run.plans, songs=sorted(run.songs), pro=sorted(run.pro))
+        self._save_failed(run)
         self._save_meta("last_attempt", timestamp=started_at, errors=run.summary[:20],
-                        failed_count=len(run.plans) + len(run.songs) + len(run.pro))
+                        failed_count=len(run.types) + len(run.plans) + len(run.songs) + len(run.pro))
         if not run.blocked:
             self._save_meta("last_sync", timestamp=started_at)
+
+    def _save_failed(self, run: _Run) -> None:
+        self._save_meta("failed", types=run.types, plans=run.plans,
+                        songs=sorted(run.songs), pro=sorted(run.pro))
 
     def _save_meta(self, key: str, **fields) -> None:
         self.db.sync_meta.update_one({"_id": key}, {"$set": fields}, upsert=True)
 
-    def _sync_service_types(self) -> int:
+    def _sync_service_types(self, run: _Run) -> int:
         seen = []
         for st in self.pco.iterate("/services/v2/service_types"):
+            st_id = st["data"]["id"]
+            known = self.db.service_types.find_one({"_id": st_id})
+            if known is None or known.get("inactive"):
+                # A new or returning type needs all its plans. Saved before the upsert erases the evidence
+                run.types[st_id] = None
+                self._save_failed(run)
             self.db.service_types.update_one(
-                {"_id": st["data"]["id"]},
+                {"_id": st_id},
                 {"$set": {
                     "name": st["data"]["attributes"]["name"],
                     "frequency": st["data"]["attributes"].get("frequency"),
@@ -104,7 +121,7 @@ class SyncManager:
                 }},
                 upsert=True,
             )
-            seen.append(st["data"]["id"])
+            seen.append(st_id)
         # Marked, never deleted: a type can drop out of the listing (archived, lost access)
         # and PCO may not give its plan history back. An empty listing is not trusted.
         if seen:
@@ -124,15 +141,17 @@ class SyncManager:
         service_types = {st["_id"]: st for st in self.db.service_types.find()}
         for st_id, st in service_types.items():
             if st.get("inactive"):
+                run.types.pop(st_id, None)  # everything is fetched again if it returns
                 continue
             seen = []
             failed = 0
+            type_since = _earliest(since, run.types.get(st_id, since))
             try:
                 teams_map = self._fetch_teams_for_service_type(st_id)
                 params = {}
-                if since:
+                if type_since:
                     params["filter"] = "updated_after"
-                    params["updated_after"] = since
+                    params["updated_after"] = type_since
                 for plan in self.pco.iterate(
                     f"/services/v2/service_types/{st_id}/plans", **params
                 ):
@@ -141,6 +160,7 @@ class SyncManager:
                         count += 1
                     else:
                         failed += 1
+                run.types.pop(st_id, None)
                 if since is None and seen and not failed:
                     self._delete_gone(self.db.plans, {"service_type_id": st_id}, seen, "/services/v2/plans/")
             except Exception as e:
