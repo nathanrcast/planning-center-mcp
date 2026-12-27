@@ -12,7 +12,7 @@ OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434")
 AGENT_MODEL = os.getenv("AGENT_MODEL", "qwen3.5:9b")
 MAX_ITERATIONS = 6
 OLLAMA_TIMEOUT = 180.0
-MAX_TOOL_RESULT_CHARS = 8000
+MAX_TOOL_RESULT_CHARS = 4000
 
 AGENT_TOOL_NAMES = {
     # Live PCO API — only where no cached equivalent exists
@@ -107,8 +107,11 @@ def _result_text(result):
     texts = [c.text for c in content if hasattr(c, "text")]
     if texts:
         return "\n".join(texts)
-    # An empty list result has no content blocks, only structured_content
-    return json.dumps(getattr(result, "structured_content", None), default=str)
+    # An empty list has no content blocks, and no structured_content either if the tool returns a bare `list`
+    structured = getattr(result, "structured_content", None)
+    if structured in (None, {"result": []}):
+        return "[]"
+    return json.dumps(structured, default=str)
 
 
 async def _call_tool(mcp_server, tool_name, arguments):

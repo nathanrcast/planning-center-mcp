@@ -30,8 +30,20 @@ def test_tool_result_is_plain_json():
 
 
 def test_falls_back_to_structured_content():
-    result = SimpleNamespace(content=[], structured_content={"result": []})
-    assert json.loads(_run(_server(result))) == {"result": []}
+    result = SimpleNamespace(content=[], structured_content={"result": 0})
+    assert json.loads(_run(_server(result))) == {"result": 0}
+
+
+@pytest.mark.parametrize("annotation", [list, list[dict]])
+def test_empty_list_reaches_the_model_as_a_list(annotation):
+    mcp = FastMCP("t")
+
+    def songs():
+        return []
+
+    songs.__annotations__["return"] = annotation
+    mcp.tool(songs)
+    assert _run(mcp, "songs") == "[]"
 
 
 def test_content_list_result():
