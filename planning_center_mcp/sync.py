@@ -37,7 +37,7 @@ class SyncManager:
             ("service_types", self._sync_service_types),
             ("plans", lambda: self._sync_plans(errors, since=last_sync)),
             ("songs", lambda: self._sync_songs(since=last_sync)),
-            ("people", self._sync_people),
+            ("people", lambda: self._sync_people(prune=last_sync is None and not errors)),
         ]:
             try:
                 stats[phase] = fn()
@@ -156,8 +156,10 @@ class SyncManager:
             attrs = tm["data"]["attributes"]
             team_rel = tm["data"].get("relationships", {}).get("team", {}).get("data")
             team_id = team_rel["id"] if team_rel else None
+            person_rel = tm["data"].get("relationships", {}).get("person", {}).get("data")
             members.append({
                 "id": tm["data"]["id"],
+                "person_id": person_rel["id"] if person_rel else None,
                 "name": attrs.get("name"),
                 "status": attrs.get("status"),
                 "team_name": teams_map.get(team_id) if team_id else None,
@@ -281,13 +283,13 @@ class SyncManager:
             })
         return schedules
 
-    def _sync_people(self) -> int:
+    def _sync_people(self, prune: bool = False) -> int:
         count = 0
         seen_ids = set()
         for plan in self.db.plans.find({"team_members": {"$ne": []}}):
             for tm in plan.get("team_members", []):
-                person_id = tm["id"]
-                if person_id in seen_ids:
+                person_id = tm.get("person_id")
+                if not person_id or person_id in seen_ids:
                     continue
                 seen_ids.add(person_id)
                 self.db.people.update_one(
@@ -298,6 +300,9 @@ class SyncManager:
                     upsert=True,
                 )
                 count += 1
+        # Also clears documents an earlier release keyed on the assignment id
+        if prune and seen_ids:
+            self.db.people.delete_many({"_id": {"$nin": list(seen_ids)}})
         return count
 
     def get_last_sync(self) -> str | None:

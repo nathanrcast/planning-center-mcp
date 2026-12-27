@@ -165,3 +165,28 @@ class TestPruning:
         mgr.sync_all(full=True)
         mgr.db.plans.delete_many.assert_not_called()
         mgr.db.songs.delete_many.assert_not_called()
+
+
+class TestPeople:
+    def test_one_document_per_person_across_plans(self):
+        member = lambda i: _rec(i, {"person": {"data": {"id": "77"}}}, name="Ann")
+        mgr = _manager({
+            "/service_types": [_TYPES[0]],
+            "/service_types/1/plans": [_rec("p1"), _rec("p2")],
+            "/plans/p1/team_members": [member("a1")],
+            "/plans/p2/team_members": [member("a2")],
+        }, service_types=("1",))
+        stored = {}
+        mgr.db.plans.update_one.side_effect = lambda f, u, **k: stored.update({f["_id"]: u["$set"]})
+        mgr.db.plans.find.side_effect = lambda *a, **k: [
+            *stored.values(), {"team_members": [{"id": "old-assignment", "name": "Ann"}]},
+        ]
+        assert mgr.sync_all(full=True)["people"] == 1
+        assert mgr.db.people.update_one.call_args.args[0] == {"_id": "77"}
+        mgr.db.people.delete_many.assert_called_once_with({"_id": {"$nin": ["77"]}})
+
+    def test_people_are_kept_when_the_full_sync_had_errors(self):
+        mgr = _manager({"/service_types": _TYPES, "/services/v2/songs": RuntimeError("boom")})
+        mgr.db.plans.find.return_value = [{"team_members": [{"person_id": "77", "name": "Ann"}]}]
+        mgr.sync_all(full=True)
+        mgr.db.people.delete_many.assert_not_called()
