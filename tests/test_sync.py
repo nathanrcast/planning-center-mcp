@@ -273,6 +273,17 @@ class TestPeople:
         assert mgr.sync_all(full=True)["people"] == 1
         assert list(mgr.db.people.docs) == ["77"]
 
+    def test_a_bad_song_does_not_stop_the_people_cleanup(self):
+        member = _rec("a1", {"person": {"data": {"id": "77"}}}, name="Ann")
+        mgr = _memory_sync(_Pco({
+            "/service_types": [_TYPES[0]],
+            "/service_types/1/plans": [_rec("p1")],
+            "/plans/p1/team_members": [member],
+            "/services/v2/songs": [_rec("s1")], "/songs/s1/tags": RuntimeError("500"),
+        }), people=[{"_id": "old-assignment"}])
+        assert mgr.sync_all(full=True)["errors"]
+        assert list(mgr.db.people.docs) == ["77"]
+
     def test_people_are_kept_when_the_full_sync_had_errors(self):
         mgr = _manager({"/service_types": _TYPES, "/services/v2/songs": RuntimeError("boom")})
         mgr.db.plans.find.return_value = [{"team_members": [{"person_id": "77", "name": "Ann"}]}]

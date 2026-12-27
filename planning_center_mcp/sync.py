@@ -59,7 +59,9 @@ class SyncManager:
             ("service_types", self._sync_service_types),
             ("plans", lambda: self._sync_plans(run, since=last_sync)),
             ("songs", lambda: self._sync_songs(run, since=last_sync)),
-            ("people", lambda: self._sync_people(prune=last_sync is None and not run.errors)),
+            # People come from plans, so a bad song or .pro file does not hold back the cleanup
+            ("people", lambda: self._sync_people(
+                prune=last_sync is None and not run.blocked and not run.plans)),
         ]:
             try:
                 stats[phase] = fn()
