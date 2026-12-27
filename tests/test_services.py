@@ -263,6 +263,20 @@ class TestCreatePerson:
         assert mock_pco.post.call_count == 3
 
 
+class TestCreatePersonPartialFailure:
+    def test_returns_the_new_id_with_a_warning(self):
+        pco = MagicMock()
+        pco.post.side_effect = [
+            {"data": {"id": "100", "attributes": {}}},
+            RuntimeError("422"),
+            {"data": {"id": "p1", "attributes": {}}},
+        ]
+        result = _register_and_get_tools(pco)["create_person"]("A", "B", email="bad", phone="555-0000")
+        assert result["id"] == "100"
+        assert "email" in result["warning"] and "error" not in result
+        assert result["phone_number"] == {"id": "p1"}
+
+
 def _mock_pco_with_service_type(service_type_id="7", song_title="Song Title"):
     """A mock that answers plan and song lookups the way PCO does."""
     mock_pco = MagicMock()

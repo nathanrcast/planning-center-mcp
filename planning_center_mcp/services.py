@@ -674,26 +674,41 @@ def register_tools(mcp: object, pco: PCO):
         response = pco.post("/people/v2/people", payload)
         result = slim_response(response["data"])
         person_id = response["data"]["id"]
+        # The person exists from here on, so a failure must not look like nothing happened
+        failed = []
         if email:
-            email_payload = pco.template("Email", {
-                "address": email,
-                "location": "Home",
-                "primary": True,
-            })
-            email_resp = pco.post(
-                f"/people/v2/people/{person_id}/emails", email_payload
-            )
-            result["email"] = slim_response(email_resp["data"])
+            try:
+                email_payload = pco.template("Email", {
+                    "address": email,
+                    "location": "Home",
+                    "primary": True,
+                })
+                email_resp = pco.post(
+                    f"/people/v2/people/{person_id}/emails", email_payload
+                )
+                result["email"] = slim_response(email_resp["data"])
+            except Exception:
+                log.exception("create_person: adding the email to %s failed", person_id)
+                failed.append("email")
         if phone:
-            phone_payload = pco.template("PhoneNumber", {
-                "number": phone,
-                "location": "Mobile",
-                "primary": True,
-            })
-            phone_resp = pco.post(
-                f"/people/v2/people/{person_id}/phone_numbers", phone_payload
+            try:
+                phone_payload = pco.template("PhoneNumber", {
+                    "number": phone,
+                    "location": "Mobile",
+                    "primary": True,
+                })
+                phone_resp = pco.post(
+                    f"/people/v2/people/{person_id}/phone_numbers", phone_payload
+                )
+                result["phone_number"] = slim_response(phone_resp["data"])
+            except Exception:
+                log.exception("create_person: adding the phone number to %s failed", person_id)
+                failed.append("phone number")
+        if failed:
+            result["warning"] = (
+                f"Person {person_id} was created, but adding the {' and '.join(failed)} failed. "
+                "Do not create them again."
             )
-            result["phone_number"] = slim_response(phone_resp["data"])
         return result
 
     @mcp.tool
