@@ -15,7 +15,8 @@ MCP server + pip package for Planning Center Online (Services): PCO API tools, a
 ## Invariants
 
 - **Lyrics come from Mongo, never the PCO API** (it has no lyric search). Two sources per song, both stored by `sync_pco_data`: PCO arrangement lyrics, and ProPresenter 7 `.pro` attachments (protobuf with RTF slide text, parsed in `propresenter.py` — no published schema). **Bump `PARSER_VERSION` after changing extraction** and re-sync; the cache is keyed on attachment id + `updated_at` and never re-reads otherwise.
-- **`assign_tags_to_song` may replace a song's whole tag set** — read the current tags first (Mongo or `/services/v2/songs/{id}/tags`) and send them along with the new one.
+- **PCO's `assign_tags` replaces a song's whole tag set** — `assign_tags_to_song` reads the current tags and sends them back with the new ones unless `replace=True`. Keep any other tag write doing the same.
+- **Sync deletes cached data only on a full sync, and only for a collection that listed without errors and non-empty.** `last_sync` advances only when `errors` is empty, so a record that always fails keeps it from moving.
 - **`agent.ask()` offers the People tools (`DIRECTORY_TOOL_NAMES`) only with `include_directory=True`** — the default is off so a consumer has to opt in per caller. A new agent tool that returns personal records belongs in that set. The `ask_question` MCP tool opts in: its clients can already call `search_people` directly.
 - Agent calls to Ollama use `/api/chat` with `think: false`; the model comes from `AGENT_MODEL` (the hardcoded fallback in `agent.py` is overridden in every deployment).
 
@@ -24,6 +25,8 @@ MCP server + pip package for Planning Center Online (Services): PCO API tools, a
 - **The PCO token can't create tags** — `create_song_tag` returns "Permission denied". It can assign existing tags; new ones are created in the PCO Services UI (Songs → Tags).
 - One song (Gratitude) 422s on PCO's `/attachments/{id}/open` — PCO-side; it's logged and skipped.
 - Nothing schedules `sync_pco_data`. Each consumer's Mongo drifts until someone syncs it.
+- PCO filters must be passed as `**{"where[field]": value}`; pypco sends `where={...}` as `?where=field`, which filters nothing.
+- After a `PARSER_VERSION` bump, run a full sync: an incremental one only revisits songs PCO reports as updated.
 - `llm.py` hardcodes `EMBED_MODEL` (`nomic-embed-text`) — that model must stay installed on the Ollama host.
 
 ## Review focus

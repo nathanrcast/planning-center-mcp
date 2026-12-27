@@ -28,7 +28,7 @@ Includes a built-in AI agent (`ask_question`) that accepts natural language ques
 |------|-------------|
 | `get_songs` | Paginated song library listing |
 | `get_song` | Get a song by ID or search by title |
-| `get_song_schedules` | Schedule history for a song |
+| `get_song_schedules` | Schedule history for a song, newest first (past 100 entries: the newest 100 and the total) |
 | `get_arrangements` | List arrangements, or get a specific one by ID |
 | `get_keys_for_arrangement` | Available keys for an arrangement |
 | `get_arrangement_attachments` | List file attachments (PDFs, audio, etc.) |
@@ -38,7 +38,7 @@ Includes a built-in AI agent (`ask_question`) that accepts natural language ques
 | Tool | Description |
 |------|-------------|
 | `get_song_tags` | List all available song tags by group |
-| `assign_tags_to_song` | Tag a song by tag name |
+| `assign_tags_to_song` | Add tags to a song by name, keeping its other tags (`replace=True` drops them) |
 
 ### File Visibility (Attachment Types)
 | Tool | Description |
@@ -54,7 +54,7 @@ Includes a built-in AI agent (`ask_question`) that accepts natural language ques
 **Sync**
 | Tool | Description |
 |------|-------------|
-| `sync_pco_data` | Sync PCO data (incremental by default, `full=True` for complete re-sync) |
+| `sync_pco_data` | Sync PCO data (incremental by default, `full=True` for complete re-sync, which also removes what was deleted in PCO) |
 | `get_sync_status` | Check when the last sync occurred |
 | `get_team_names` | All team names from synced data |
 
@@ -79,6 +79,8 @@ Includes a built-in AI agent (`ask_question`) that accepts natural language ques
 | `service_plan_report` | Recent plans with setlists (including key per song) and team rosters |
 | `upcoming_services_report` | Upcoming plans with confirmed / pending / declined team members |
 | `service_position_report` | Songs most commonly used in a given service position (`intro`, `outro`, `middle`) |
+
+`start_date` and `end_date` can each be given alone (the other defaults to the `months` cutoff or to now), and a date-only `end_date` includes that day.
 
 **Volunteers & People**
 | Tool | Description |
@@ -255,7 +257,7 @@ agent.py  ─ Ollama (tool-calling loop) ─ dispatches to any registered tool
 - **Direct tools** (`services.py`): Hit the PCO API live. No cache needed.
 - **Report tools** (`reports.py`): Query local MongoDB for aggregated data. Run `sync_pco_data` to refresh.
 - **Lyrics**: sync stores each arrangement's lyrics from PCO, and the slide text of the song's ProPresenter `.pro` attachment (`propresenter.py` reads the RTF blocks inside the protobuf). `search_lyrics_report` covers both and says which matched. A `.pro` is re-downloaded only when PCO reports it changed.
-- **Sync** (`sync.py`): Incremental by default — only fetches records updated since the last sync.
+- **Sync** (`sync.py`): Incremental by default — only fetches records updated since the last sync. A failure is listed under `errors` and the rest carries on; the last-sync time moves only when there are none. Deletions in PCO are picked up by a full sync.
 - **Agent** (`agent.py`): Accepts a natural language question, builds an Ollama tool-calling loop over 30 curated read-only tools, and returns a plain-text answer.
 - **AI features** (`llm.py`): Optional. Enables AI-generated summaries via Ollama.
 
