@@ -34,6 +34,12 @@ def period_label(months: int, start_date: str | None = None, end_date: str | Non
     return f"last {months} months"
 
 
+def _last_played() -> dict:
+    """$group accumulator for the newest plan date that is not in the future."""
+    now = datetime.now(timezone.utc).isoformat()
+    return {"$max": {"$cond": [{"$lte": ["$sort_date", now]}, "$sort_date", None]}}
+
+
 def _name_matches(text: str) -> tuple[dict, dict]:
     """Case-insensitive conditions for text: the whole value, then any substring."""
     escaped = re.escape(text)
@@ -403,7 +409,7 @@ def songs_by_key(db: Database, key_name: str) -> list[dict]:
             "_id": "$items.song_id",
             "title": {"$first": "$items.title"},
             "count": {"$sum": 1},
-            "last_played": {"$max": "$sort_date"},
+            "last_played": _last_played(),
         }},
         {"$sort": {"count": -1}},
         {"$project": {"_id": 0, "title": 1, "count": 1, "last_played": 1}},
@@ -437,7 +443,7 @@ def person_song_preferences(db: Database, person_name: str,
             "_id": "$items.song_id",
             "title": {"$first": "$items.title"},
             "count": {"$sum": 1},
-            "last_played": {"$max": "$sort_date"},
+            "last_played": _last_played(),
         }},
         {"$sort": {"count": -1}},
         {"$project": {"_id": 0, "title": 1, "count": 1, "last_played": 1}},
@@ -501,7 +507,7 @@ def service_position_patterns(db: Database, position: str = "intro", limit: int 
 
 
 def service_bpm_flow(db: Database, service_type_name: str | None = None, count: int = 10) -> list[dict]:
-    match: dict = {}
+    match: dict = {"sort_date": {"$lte": datetime.now(timezone.utc).isoformat()}}
     if service_type_name:
         match["service_type_name"] = {"$regex": re.escape(service_type_name), "$options": "i"}
     plans = list(db.plans.find(match, sort=[("sort_date", -1)], limit=count))

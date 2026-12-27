@@ -18,6 +18,9 @@ from planning_center_mcp.queries import (
     period_label,
     service_plans,
     songs_played_together,
+    songs_by_key,
+    person_song_preferences,
+    service_bpm_flow,
 )
 
 
@@ -315,3 +318,21 @@ class TestExactNameFirst:
         db.plans.find.return_value = []
         service_plans(db, "Sunday")
         assert db.plans.find.call_args[0][0]["service_type_name"]["$regex"] == expected
+
+
+class TestFuturePlans:
+    def test_bpm_flow_only_reads_past_plans(self):
+        db = _mock_db()
+        db.plans.find.return_value = []
+        service_bpm_flow(db)
+        assert db.plans.find.call_args[0][0]["sort_date"]["$lte"] <= datetime.now(timezone.utc).isoformat()
+
+    @pytest.mark.parametrize("query", [songs_by_key, person_song_preferences])
+    def test_last_played_ignores_future_plans(self, query):
+        db = _mock_db()
+        db.plans.aggregate.return_value = []
+        query(db, "G")
+        group = next(s["$group"] for s in db.plans.aggregate.call_args[0][0] if "$group" in s)
+        when, date_field, otherwise = group["last_played"]["$max"]["$cond"]
+        assert when["$lte"][0] == "$sort_date" and when["$lte"][1] <= datetime.now(timezone.utc).isoformat()
+        assert (date_field, otherwise) == ("$sort_date", None)
