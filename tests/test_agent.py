@@ -155,3 +155,41 @@ def test_directory_tools_with_opt_in(monkeypatch, tool):
 
 def test_other_tools_work_without_directory(monkeypatch):
     assert _scripted_ask(monkeypatch, "get_sync_status")[2] == ["get_sync_status"]
+
+
+def _rows(count):
+    return [{"name": f"Person {i}", "position": "Vocals"} for i in range(count)]
+
+
+def _truncated(payload):
+    text = json.dumps(payload)
+    result = SimpleNamespace(content=[SimpleNamespace(text=text)])
+    out = _run(_server(result))
+    assert len(out) <= MAX_TOOL_RESULT_CHARS
+    notes, _, body = out.rpartition("\n")
+    return notes.splitlines(), json.loads(body)
+
+
+def test_long_list_is_cut_between_records():
+    notes, data = _truncated(_rows(200))
+    assert notes == [f"showing {len(data)} of 200 records"]
+    assert data == _rows(len(data)) and len(data) > 50
+
+
+def test_totals_and_small_fields_survive_truncation():
+    payload = {"total": 200, "key_counts": [{"key": "G", "count": 200}], "schedules": _rows(200)}
+    notes, data = _truncated(payload)
+    assert notes == [f"showing {len(data['schedules'])} of 200 schedules"]
+    assert data["total"] == 200 and data["key_counts"] == payload["key_counts"]
+
+
+def test_outer_records_are_dropped_before_inner_ones():
+    plans = [{"date": f"Day {i}", "confirmed": _rows(15)} for i in range(8)]
+    notes, data = _truncated(plans)
+    assert notes == [f"showing {len(data)} of 8 records"]
+    assert all(len(p["confirmed"]) == 15 for p in data)
+
+
+def test_a_single_oversized_record_is_cut_inside_its_list():
+    notes, data = _truncated([{"date": "Day 1", "confirmed": _rows(200)}])
+    assert notes == [f"showing {len(data[0]['confirmed'])} of 200 confirmed"]

@@ -111,6 +111,12 @@ class TestSongDetail:
         assert len(result["arrangements"]) == 1
         assert result["schedules"][0]["date"] == "2024-06-01"
 
+    def test_counts_keys_across_all_schedules(self):
+        db = _mock_db()
+        db.songs.find_one.return_value = {"_id": "s1", "title": "Test Song"}
+        db.plans.aggregate.return_value = [{"key_name": k} for k in ("A", "G", None, "G")]
+        assert song_detail(db, "Test Song")["key_counts"] == [{"key": "G", "count": 2}, {"key": "A", "count": 1}]
+
 
 class TestUpcomingServices:
     def test_categorizes_team_members(self):

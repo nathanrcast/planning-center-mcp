@@ -1,4 +1,5 @@
 import re
+from collections import Counter
 from datetime import date, datetime, timezone, timedelta
 
 from pymongo.database import Database
@@ -274,6 +275,7 @@ def song_detail(db: Database, title: str) -> dict | None:
         {"$sort": {"date": -1}},
     ]
     schedules = list(db.plans.aggregate(schedule_pipeline))
+    key_counts = Counter(s["key_name"] for s in schedules if s.get("key_name"))
 
     return {
         "title": song["title"],
@@ -288,6 +290,7 @@ def song_detail(db: Database, title: str) -> dict | None:
             }
             for a in song.get("arrangements", [])
         ],
+        "key_counts": [{"key": key, "count": n} for key, n in key_counts.most_common()],
         "schedules": [
             {
                 "date": s["date"][:10] if s.get("date") else None,

@@ -57,7 +57,7 @@ Rules:
 - Call tools to get real data. Never guess or make up information.
 - Prefer cached report tools (ending in _report) — they are faster than direct API tools.
 - For service/plan lookups, call get_service_types first to get the service type IDs.
-- For song key questions about a specific song (e.g. "what key is this song usually played in?"), call song_detail_report — it includes key_name per schedule entry. Count occurrences to find the most common key.
+- For song key questions about a specific song (e.g. "what key is this song usually played in?"), call song_detail_report — key_counts ranks the keys it has been played in, most used first. Use it rather than counting the schedules list, which may be shortened.
 - For aggregate key questions (e.g. "what are the most popular keys?", "what key is used most often?"), call song_key_usage_report — it returns keys ranked by frequency across all songs in a time period.
 - For person-specific key questions about a specific song (e.g. "what key does [name] play [song] in?"), call person_song_keys_report with both person_name and song_title. For general key profile (e.g. "what keys does [name] play in?"), call person_song_keys_report with only person_name. For what songs a person tends to pick or how often they played a specific song, call person_song_preferences_report — it returns all songs played when that person served, with counts.
 - For setlist planning: songs_by_key_report (all songs played in a key), songs_played_together_report (what pairs well with a song), service_position_report (typical openers/closers).
@@ -114,6 +114,47 @@ def _result_text(result):
     return json.dumps(structured, default=str)
 
 
+def _dump(data):
+    return json.dumps(data, separators=(",", ":"), ensure_ascii=False, default=str)
+
+
+def _lists(node, name="records", depth=0):
+    """Every list in node as (nesting depth, field name, list)."""
+    if isinstance(node, list):
+        yield depth, name, node
+        for item in node:
+            yield from _lists(item, name, depth + 1)
+    elif isinstance(node, dict):
+        for key, value in node.items():
+            yield from _lists(value, key, depth)
+
+
+def _truncate(output: str, limit: int) -> str:
+    """Shorten a tool result to about limit characters without cutting a record in half.
+
+    Whole records are dropped from the end of the outermost lists first, and the
+    lines on top say how many remain. Other fields, such as totals, are kept.
+    """
+    try:
+        data = json.loads(output)
+    except ValueError:
+        return output[:limit] + "\n... (truncated)"
+    cut = {}  # id(list) -> (field name, original length, list)
+    note, text = "", _dump(data)
+    while len(note) + len(text) > limit:
+        candidates = [c for c in _lists(data) if len(c[2]) > 1]
+        if not candidates:
+            return _dump({"error": "The result is too large to show. Ask for something narrower."})
+        _, name, rows = min(candidates, key=lambda c: (c[0], -len(_dump(c[2]))))
+        cut.setdefault(id(rows), (name, len(rows), rows))
+        excess = len(note) + len(text) - limit
+        while excess > 0 and len(rows) > 1:
+            excess -= len(_dump(rows.pop())) + 1
+        text = _dump(data)
+        note = "".join(f"showing {len(kept)} of {total} {field}\n" for field, total, kept in cut.values())
+    return note + text
+
+
 async def _call_tool(mcp_server, tool_name, arguments):
     try:
         result = await mcp_server.call_tool(tool_name, arguments)
@@ -127,7 +168,7 @@ async def _call_tool(mcp_server, tool_name, arguments):
         output = json.dumps({"error": f"Tool {tool_name} failed."})
 
     if len(output) > MAX_TOOL_RESULT_CHARS:
-        output = output[:MAX_TOOL_RESULT_CHARS] + "\n... (truncated)"
+        output = _truncate(output, MAX_TOOL_RESULT_CHARS)
     return output
 
 
