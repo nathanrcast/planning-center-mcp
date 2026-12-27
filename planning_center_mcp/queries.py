@@ -34,6 +34,18 @@ def period_label(months: int, start_date: str | None = None, end_date: str | Non
     return f"last {months} months"
 
 
+def _name_matches(text: str) -> tuple[dict, dict]:
+    """Case-insensitive conditions for text: the whole value, then any substring."""
+    escaped = re.escape(text)
+    return ({"$regex": f"^{escaped}$", "$options": "i"},
+            {"$regex": escaped, "$options": "i"})
+
+
+def _find_song(db: Database, title: str) -> dict | None:
+    exact, partial = _name_matches(title)
+    return db.songs.find_one({"title": exact}) or db.songs.find_one({"title": partial})
+
+
 def song_usage(db: Database, months: int = 3, service_type_ids: list[str] | None = None,
                start_date: str | None = None, end_date: str | None = None,
                tags: list[str] | None = None) -> list[dict]:
@@ -202,10 +214,12 @@ def songs_missing_lyrics(db: Database) -> list[dict]:
 
 def service_plans(db: Database, service_type_name: str, count: int = 5) -> list[dict]:
     now = datetime.now(timezone.utc).isoformat()
+    exact, partial = _name_matches(service_type_name)
+    name_match = exact if db.plans.find_one({"service_type_name": exact}, {"_id": 1}) else partial
     plans = list(
         db.plans.find(
             {
-                "service_type_name": {"$regex": re.escape(service_type_name), "$options": "i"},
+                "service_type_name": name_match,
                 "sort_date": {"$lte": now},
             },
             sort=[("sort_date", -1)],
@@ -237,9 +251,7 @@ def service_plans(db: Database, service_type_name: str, count: int = 5) -> list[
 
 
 def song_detail(db: Database, title: str) -> dict | None:
-    song = db.songs.find_one(
-        {"title": {"$regex": re.escape(title), "$options": "i"}}
-    )
+    song = _find_song(db, title)
     if not song:
         return None
 
@@ -446,7 +458,7 @@ def person_song_preferences(db: Database, person_name: str,
 
 
 def songs_played_together(db: Database, title: str, limit: int = 10) -> dict | None:
-    song = db.songs.find_one({"title": {"$regex": re.escape(title), "$options": "i"}})
+    song = _find_song(db, title)
     if not song:
         return None
     song_id = song["_id"]

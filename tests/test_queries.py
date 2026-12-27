@@ -16,6 +16,8 @@ from planning_center_mcp.queries import (
     sync_status,
     song_key_usage,
     period_label,
+    service_plans,
+    songs_played_together,
 )
 
 
@@ -293,3 +295,23 @@ class TestDateRange:
         assert period_label(3, "2024-01-01") == "2024-01-01 to now"
         cutoff = (datetime.now(timezone.utc) - timedelta(days=90)).date().isoformat()
         assert period_label(3, end_date="2030-01-01") == f"{cutoff} to 2030-01-01"
+
+
+class TestExactNameFirst:
+    @pytest.mark.parametrize("query", [song_detail, songs_played_together])
+    def test_song_title(self, query):
+        db = _mock_db()
+        db.songs.find_one.side_effect = [None, {"_id": "1", "title": "Holy (Live)"}]
+        db.plans.aggregate.return_value = []
+        db.plans.find.return_value = []
+        assert query(db, "Holy (")["title"] == "Holy (Live)"
+        patterns = [c.args[0]["title"]["$regex"] for c in db.songs.find_one.call_args_list]
+        assert patterns == [r"^Holy\ \($", r"Holy\ \("]
+
+    @pytest.mark.parametrize("exact_exists, expected", [({"_id": "p"}, "^Sunday$"), (None, "Sunday")])
+    def test_service_type_name(self, exact_exists, expected):
+        db = _mock_db()
+        db.plans.find_one.return_value = exact_exists
+        db.plans.find.return_value = []
+        service_plans(db, "Sunday")
+        assert db.plans.find.call_args[0][0]["service_type_name"]["$regex"] == expected
