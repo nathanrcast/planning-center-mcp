@@ -28,6 +28,8 @@ class SyncManager:
 
     def _sync_all(self, full: bool = False) -> dict:
         start = time.time()
+        # Taken before fetching, so changes made in PCO mid-sync are picked up next time
+        started_at = datetime.now(timezone.utc).isoformat()
         last_sync = None if full else self.get_last_sync()
         stats = {"mode": "full" if last_sync is None else "incremental"}
         errors = []
@@ -43,11 +45,12 @@ class SyncManager:
                 log.exception("Sync phase '%s' failed", phase)
                 stats[phase] = 0
                 errors.append(f"{phase}: {e}")
-        self.db.sync_meta.update_one(
-            {"_id": "last_sync"},
-            {"$set": {"timestamp": datetime.now(timezone.utc).isoformat()}},
-            upsert=True,
-        )
+        if not errors:
+            self.db.sync_meta.update_one(
+                {"_id": "last_sync"},
+                {"$set": {"timestamp": started_at}},
+                upsert=True,
+            )
         stats["duration_seconds"] = round(time.time() - start, 1)
         if errors:
             stats["errors"] = errors

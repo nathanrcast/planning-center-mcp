@@ -1,4 +1,5 @@
 import threading
+from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
 from planning_center_mcp.sync import SyncManager
@@ -55,3 +56,24 @@ class TestSyncLock:
         result = mgr.sync_all()
         assert "errors" in result
         assert any("API down" in e for e in result["errors"])
+
+
+class TestLastSync:
+    def test_stamped_with_the_start_of_an_error_free_sync(self):
+        mgr = _make_sync_manager()
+        seen_at = []
+
+        def iterate(url, **kwargs):
+            seen_at.append(datetime.now(timezone.utc).isoformat())
+            return iter([])
+
+        mgr.pco.iterate.side_effect = iterate
+        mgr.sync_all()
+        stamp = mgr.db.sync_meta.update_one.call_args.args[1]["$set"]["timestamp"]
+        assert stamp <= seen_at[0]
+
+    def test_not_advanced_when_a_phase_fails(self):
+        mgr = _make_sync_manager()
+        mgr.pco.iterate.side_effect = RuntimeError("API down")
+        mgr.sync_all()
+        mgr.db.sync_meta.update_one.assert_not_called()
