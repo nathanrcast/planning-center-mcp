@@ -53,27 +53,34 @@ def _require_ids(name, values):
     return [_require_id(name, v) for v in values]
 
 
+def _error_message(e: Exception, name: str) -> str:
+    if isinstance(e, InvalidIdError):
+        return str(e)
+    log.error("PCO API error in %s", name, exc_info=e)
+    status = getattr(e, "status_code", None) or getattr(getattr(e, "response", None), "status_code", None)
+    if status == 401:
+        return "Authentication failed. Check your PCO_APPLICATION_ID and PCO_SECRET_KEY."
+    if status == 403:
+        return "Permission denied. Your API token may lack access to this resource."
+    if status == 404:
+        return f"Resource not found. Check that the IDs passed to {name} are correct."
+    if status == 429:
+        return "Rate limited by Planning Center. Wait a moment and try again."
+    suffix = f" (HTTP {status})" if status else ""
+    return f"{name} failed{suffix}. Details are in the server log."
+
+
 def _pco_error_handler(func):
+    # MCP clients reject a dict from a tool typed to return a string, losing the message
+    returns_text = func.__annotations__.get("return") is str
+
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
         try:
             return func(*args, **kwargs)
-        except InvalidIdError as e:
-            return {"error": str(e)}
         except Exception as e:
-            name = func.__name__
-            log.exception("PCO API error in %s", name)
-            status = getattr(e, "status_code", None) or getattr(getattr(e, "response", None), "status_code", None)
-            if status == 401:
-                return {"error": "Authentication failed. Check your PCO_APPLICATION_ID and PCO_SECRET_KEY."}
-            if status == 403:
-                return {"error": "Permission denied. Your API token may lack access to this resource."}
-            if status == 404:
-                return {"error": f"Resource not found. Check that the IDs passed to {name} are correct."}
-            if status == 429:
-                return {"error": "Rate limited by Planning Center. Wait a moment and try again."}
-            suffix = f" (HTTP {status})" if status else ""
-            return {"error": f"{name} failed{suffix}. Details are in the server log."}
+            message = _error_message(e, func.__name__)
+            return f"Error: {message}" if returns_text else {"error": message}
     return wrapper
 
 
