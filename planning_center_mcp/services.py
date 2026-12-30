@@ -341,10 +341,13 @@ def register_tools(mcp: object, pco: PCO):
         to drop all its other tags and leave just tag_names; then every name must match.
         Use get_song_tags to discover valid names; unmatched names are listed in the result."""
         song_id = _require_id("song_id", song_id)
-        tag_groups_response = pco.get(
-            "/services/v2/tag_groups", include="tags", filter="song"
-        )
-        all_tags = tag_groups_response.get("included", [])
+        all_tags = [
+            tag
+            for row in pco.iterate(
+                "/services/v2/tag_groups", per_page=100, include="tags", filter="song"
+            )
+            for tag in row["included"]
+        ]
         matched = [t for t in all_tags if t["attributes"]["name"] in tag_names]
         found = {t["attributes"]["name"] for t in matched}
         unmatched = [name for name in tag_names if name not in found]
@@ -382,10 +385,9 @@ def register_tools(mcp: object, pco: PCO):
         """File attachments (PDFs, charts, audio) for an arrangement."""
         song_id = _require_id("song_id", song_id)
         arrangement_id = _require_id("arrangement_id", arrangement_id)
-        response = pco.get(
-            f"/services/v2/songs/{song_id}/arrangements/{arrangement_id}/attachments"
+        items = _all_rows(
+            pco, f"/services/v2/songs/{song_id}/arrangements/{arrangement_id}/attachments"
         )
-        items = response.get("data", [])
         result = []
         for item in items:
             entry = {"id": item.get("id")}
@@ -432,11 +434,10 @@ def register_tools(mcp: object, pco: PCO):
     @_pco_error_handler
     def get_attachment_types() -> dict:
         """Org-level file classification types (Chord Chart, Lyrics, etc.)."""
-        groups_resp = pco.get("/services/v2/attachment_type_groups")
         groups = []
-        for g in groups_resp["data"]:
-            types_resp = pco.get(
-                f"/services/v2/attachment_type_groups/{g['id']}/attachment_types"
+        for g in _all_rows(pco, "/services/v2/attachment_type_groups"):
+            types = _all_rows(
+                pco, f"/services/v2/attachment_type_groups/{g['id']}/attachment_types"
             )
             groups.append({
                 "id": g["id"],
@@ -446,7 +447,7 @@ def register_tools(mcp: object, pco: PCO):
                     {"id": t["id"], "name": t["attributes"]["name"],
                      "aliases": t["attributes"].get("aliases", []),
                      "built_in": t["attributes"].get("built_in", False)}
-                    for t in types_resp["data"]
+                    for t in types
                 ],
             })
         return {"groups": groups}
@@ -537,36 +538,22 @@ def register_tools(mcp: object, pco: PCO):
     @_pco_error_handler
     def get_song_tags() -> list:
         """All song tags grouped by tag group. Use before assign_tags or find_songs_by_tags."""
-        response = pco.get(
-            "/services/v2/tag_groups", include="tags", filter="song"
-        )
-        groups = []
-        included = response.get("included", [])
-        for g in response.get("data", []):
-            group_tag_ids = {
-                t["id"]
-                for t in (g.get("relationships", {}).get("tags", {}).get("data", []))
+        return [
+            {
+                "group": row["data"]["attributes"]["name"],
+                "tags": [t["attributes"]["name"] for t in row["included"]],
             }
-            tags = [
-                t["attributes"]["name"]
-                for t in included
-                if t["id"] in group_tag_ids
-            ]
-            groups.append({
-                "group": g["attributes"]["name"],
-                "tags": tags,
-            })
-        return groups
+            for row in pco.iterate(
+                "/services/v2/tag_groups", per_page=100, include="tags", filter="song"
+            )
+        ]
 
     @mcp.tool
     @_pco_error_handler
     def create_song_tag(tag_name: str, tag_group_name: str = "Type") -> str:
         """Create a new tag in a song tag group. Creates the group if it doesn't exist."""
-        response = pco.get(
-            "/services/v2/tag_groups", filter="song"
-        )
         group_id = None
-        for g in response.get("data", []):
+        for g in _all_rows(pco, "/services/v2/tag_groups", filter="song"):
             if g["attributes"]["name"] == tag_group_name:
                 group_id = g["id"]
                 break
