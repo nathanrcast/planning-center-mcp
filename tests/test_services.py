@@ -568,8 +568,10 @@ class TestWhereFilters:
 class TestAssignTags:
     def _pco(self):
         pco = MagicMock()
-        pco.get.return_value = {"included": [{"id": "2", "attributes": {"name": "Joy"}}]}
-        pco.iterate.side_effect = lambda url, **k: iter([{"data": {"id": "1"}}])
+        group = {"data": {"id": "9"}, "included": [{"id": "2", "attributes": {"name": "Joy"}}]}
+        pco.iterate.side_effect = lambda url, **k: iter(
+            [group] if url.endswith("/tag_groups") else [{"data": {"id": "1"}}]
+        )
         return pco
 
     def _sent_ids(self, pco):
@@ -595,7 +597,14 @@ class TestAssignTags:
     @pytest.mark.parametrize("names, iterate_error", [(["Typo"], None), (["Joy"], RuntimeError("down"))])
     def test_writes_nothing_without_a_match_or_the_current_tags(self, names, iterate_error):
         pco = self._pco()
-        pco.iterate.side_effect = iterate_error or pco.iterate.side_effect
+        listed = pco.iterate.side_effect
+
+        def iterate(url, **kwargs):
+            if iterate_error and url.endswith("/tags"):
+                raise iterate_error
+            return listed(url, **kwargs)
+
+        pco.iterate.side_effect = iterate
         result = _register_and_get_tools(pco)["assign_tags_to_song"]("5", names)
         assert isinstance(result, str)
         pco.post.assert_not_called()
@@ -640,3 +649,34 @@ class TestPaging:
         assert (len(result["data"]), result["total"], result["truncated"]) == (100, 130, True)
         short = _register_and_get_tools(_paged_pco(_ROWS[:30]))["get_song_schedules"]("1")
         assert len(short) == 30
+
+    @pytest.mark.parametrize("tool, kwargs", [
+        ("get_arrangement_attachments", {"song_id": "1", "arrangement_id": "2"}),
+    ])
+    def test_returns_every_attachment(self, tool, kwargs):
+        assert len(_register_and_get_tools(_paged_pco(_ROWS))[tool](**kwargs)) == 130
+
+    def test_attachment_types_are_read_past_the_first_page(self):
+        rows = [{"id": str(i), "attributes": {"name": str(i)}} for i in range(130)]
+        groups = _register_and_get_tools(_paged_pco(rows))["get_attachment_types"]()["groups"]
+        assert (len(groups), len(groups[0]["types"])) == (130, 130)
+
+    def test_tag_groups_past_the_first_page(self):
+        rows = [{"id": str(i), "attributes": {"name": f"g{i}"}} for i in range(130)]
+        pco = _paged_pco(rows)
+        tools = _register_and_get_tools(pco)
+        assert len(tools["get_song_tags"]()) == 130
+        pco.post = MagicMock(return_value={"data": {"id": "500"}})
+        assert "(id=129)" in tools["create_song_tag"]("new", "g129")
+        pco.post.assert_called_once()
+
+    def test_assigns_a_tag_from_a_later_group(self):
+        groups = [
+            {"data": {"id": str(i)}, "included": [{"id": f"t{i}", "attributes": {"name": f"n{i}"}}]}
+            for i in range(130)
+        ]
+        pco = MagicMock()
+        pco.iterate.side_effect = lambda url, **k: iter(groups)
+        _register_and_get_tools(pco)["assign_tags_to_song"]("5", ["n129"], replace=True)
+        sent = pco.post.call_args.args[1]["data"]["relationships"]["tags"]["data"]
+        assert [t["id"] for t in sent] == ["t129"]
