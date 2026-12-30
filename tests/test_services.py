@@ -1,9 +1,11 @@
+import asyncio
 import json
 from unittest.mock import MagicMock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import requests
+from fastmcp import Client, FastMCP
 from pypco import PCO
 
 from planning_center_mcp.services import slim_response, _pco_error_handler, register_tools
@@ -397,6 +399,28 @@ class TestDeletePlanItem:
         assert result == "Deleted item 999 from plan 1"
 
 
+class TestTextToolErrors:
+    @pytest.mark.parametrize("tool, args", [
+        ("delete_plan_item", {"plan_id": "1", "item_id": "2"}),
+        ("assign_tags_to_song", {"song_id": "1", "tag_names": ["x"]}),
+        ("create_song_tag", {"tag_name": "x"}),
+    ])
+    def test_the_message_reaches_an_mcp_client(self, tool, args):
+        denied = Exception("denied")
+        denied.status_code = 403
+        pco = MagicMock()
+        for verb in ("get", "post", "delete", "iterate"):
+            getattr(pco, verb).side_effect = denied
+        mcp = FastMCP("t")
+        register_tools(mcp, pco)
+
+        async def call():
+            async with Client(mcp) as client:
+                return await client.call_tool(tool, args)
+
+        assert asyncio.run(call()).content[0].text.startswith("Error: Permission denied")
+
+
 class TestGetPersonFieldData:
     def test_merges_field_definitions(self):
         mock_pco = MagicMock()
@@ -495,6 +519,7 @@ class TestIdValidation:
         assert pco.get.call_args.args[0] == "/services/v2/plans/12/items"
 
     def test_bad_ids_rejected_without_http(self):
+        import inspect
         for tool, key in _id_params():
             for bad in BAD_IDS:
                 if bad == "" and tool in ("get_song", "get_arrangements", "create_attachment_type") and key in ("song_id", "arrangement_id", "group_id") and not (tool == "get_arrangements" and key == "song_id"):
@@ -507,7 +532,10 @@ class TestIdValidation:
                 else:
                     kwargs[key] = bad
                 result = tools[tool](**kwargs)
-                assert isinstance(result, dict) and "error" in result, (tool, key, bad)
+                if inspect.signature(tools[tool]).return_annotation is str:
+                    assert result.startswith("Error: Invalid"), (tool, key, bad)
+                else:
+                    assert isinstance(result, dict) and "error" in result, (tool, key, bad)
                 _assert_no_http(pco)
 
 
