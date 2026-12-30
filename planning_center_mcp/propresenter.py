@@ -5,12 +5,16 @@ it as an RTF blob. Reading the RTF blobs directly avoids compiling the
 ProPresenter schema, which Renewed Vision does not publish.
 """
 
+import codecs
 import re
 
 # Bumped whenever extraction changes, so a sync re-reads files it already stored.
-PARSER_VERSION = 3
+PARSER_VERSION = 4
 
 _RTF_START = b"{\\rtf"
+_CODE_PAGE = re.compile(r"\\ansicpg(\d+)")
+# A fallback can come from the font's code page rather than the document's
+_WINDOWS_PAGES = ("cp874", *(f"cp{n}" for n in range(1250, 1259)))
 _SKIPPED_GROUP = re.compile(
     r"\\(?:\*|fonttbl|colortbl|stylesheet|listtable|listoverridetable|info|pntext)"
 )
@@ -90,27 +94,53 @@ def _drop_groups(text: str) -> str:
     return "".join(out)
 
 
+def _code_page(text: str) -> str:
+    declared = _CODE_PAGE.search(text)
+    if declared:
+        try:
+            return codecs.lookup(f"cp{declared[1]}").name
+        except LookupError:
+            pass
+    return "cp1252"
+
+
+def _is_fallback(byte: bytes, unicode_char: str, code_page: str) -> bool:
+    return byte.decode(code_page, "ignore") == "?" or any(
+        byte.decode(page, "ignore") == unicode_char for page in (code_page, *_WINDOWS_PAGES)
+    )
+
+
 def _rtf_to_text(rtf: bytes) -> str:
     text = _drop_groups(rtf.decode("latin-1"))
+    code_page = _code_page(text)
     out = []
+    pending = bytearray()  # hex bytes decode together: a character can take two
     # \ucN is how many fallback characters follow each \u, scoped to its group
     uc_stack, uc, skip, unicode_char = [], 1, 0, ""
     for hex_byte, word, arg, symbol, brace, char in _TOKEN.findall(text):
         if skip:
-            fallback = char == "?"
+            # A declared count above one is exact. With one, writers may leave the
+            # fallback out, so only what stands for the character is dropped
+            fallback = char == "?" or (uc > 1 and bool(char.strip("\r\n")))
             if hex_byte:
-                # With one fallback, a different character is real text that follows
-                fallback = uc != 1 or bytes.fromhex(hex_byte).decode("cp1252", "ignore") in ("?", unicode_char)
+                fallback = uc > 1 or _is_fallback(bytes.fromhex(hex_byte), unicode_char, code_page)
             if fallback:
                 skip -= 1
                 continue
-            skip = 0
+            if char not in ("\r", "\n"):
+                skip = 0
+        if hex_byte:
+            pending += bytes.fromhex(hex_byte)
+            continue
+        if pending:
+            out.append(pending.decode(code_page, "ignore"))
+            pending.clear()
         if brace == "{":
             uc_stack.append(uc)
+            skip = 0
         elif brace == "}":
+            skip = 0
             uc = uc_stack.pop() if uc_stack else uc
-        elif hex_byte:
-            out.append(bytes.fromhex(hex_byte).decode("cp1252", "ignore"))
         elif word == "u" and arg:
             unicode_char = chr(int(arg) % 65536)
             out.append(unicode_char)
@@ -123,6 +153,7 @@ def _rtf_to_text(rtf: bytes) -> str:
             out.append(_SYMBOLS.get(symbol, ""))
         else:
             out.append(char)
+    out.append(pending.decode(code_page, "ignore"))
     # Characters outside the BMP arrive as two \u surrogates, which BSON rejects
     text = "".join(out).encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
     return "\n".join(line.strip() for line in text.splitlines() if line.strip())
