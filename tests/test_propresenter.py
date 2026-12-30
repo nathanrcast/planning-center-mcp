@@ -1,4 +1,5 @@
 import bson
+import pytest
 
 from planning_center_mcp.propresenter import lyrics_from_pro
 
@@ -64,3 +65,14 @@ class TestLyricsFromPro:
 
     def test_keeps_an_accented_letter_that_is_not_the_fallback(self):
         assert lyrics_from_pro(_pro(rb"l\u8217 \'e9glise caf\u233 \'e9")) == "l\u2019\u00e9glise caf\u00e9"
+
+    @pytest.mark.parametrize("code_page, slide, expected", [
+        (b"1251", rb"\u1071\'df \'ef", "\u042f \u043f"),
+        (b"1252", rb"\u1071\'df", "\u042f"),
+        (b"1250", rb"\u345\'f8\'9a", "\u0159\u0161"),
+        (b"932", rb"\uc2\u26085\'93\'fa \'96\'7b", "\u65e5 \u672c"),
+        (b"932", rb"\uc2\u26085\'93A!", "\u65e5!"),
+    ])
+    def test_reads_fallbacks_by_code_page_and_skip_count(self, code_page, slide, expected):
+        head = RTF_HEAD.replace(b"ansicpg1252", b"ansicpg" + code_page)
+        assert lyrics_from_pro(head + slide + b"}") == expected
